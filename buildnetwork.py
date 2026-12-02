@@ -224,7 +224,10 @@ def plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH, out_dir=None,
         pattern_ids.append(unique_patterns.index(pt))
     pattern_ids = np.array(pattern_ids)
     n_patterns = len(unique_patterns)
-    cmap = cm.get_cmap("tab10" if n_patterns <= 10 else "tab20")
+    try:
+        cmap = plt.colormaps["tab10" if n_patterns <= 10 else "tab20"]
+    except AttributeError:
+        cmap = cm.get_cmap("tab10" if n_patterns <= 10 else "tab20")
  
     fig = ax.figure if ax is not None else None
     owns_fig = ax is None
@@ -273,6 +276,6 @@ def plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH, out_dir=None,
     return fig, ax
 
 if __name__=="__main__":
-    run_dir='' #to fill
+    run_dir=Path('reg_experiments_cusp')/ 'run_47.77_h10_1126_1' 
     fig,ax=plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH)
     plt.show()

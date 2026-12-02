@@ -18,9 +18,9 @@ from matplotlib import pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
-PLOT_FIELDS=['rank_full','num_distinct_pat','pattern_rank'] 
-
-INIT_PLOT_FIELDS=['init_rank_full','init_num_distinct_pat','init_pattern_rank']
+PLOT_FIELDS=['rank_full','rank_rho','rank_rest'] 
+#PLOT_FIELDS=['num_distinct_pat','pattern_rank']
+INIT_PLOT_FIELDS=['init_'+quant for quant in PLOT_FIELDS]
 
 #Colors and NAME
 COLOR_CRITICAL = "tab:blue"
@@ -35,7 +35,7 @@ LABEL_NEW = "initialisation"
 # "per_axes"      : one full legend inside each subplot (like your original)
 # "outside_right" : one legend column on the right of the figure
 LEGEND_MODE = "shared_bottom"
-LEGEND_FONTSIZE = 11
+LEGEND_FONTSIZE = 13
 LEGEND_NCOL_SERIES = 2             # columns of the "series" legend
 LEGEND_NCOL_STATS = 5              # columns of the "statistics" legend
 LEGEND_GAP = 0.02                  # horizontal gap between the 2 legends (fig. fraction)
@@ -68,11 +68,11 @@ def add_legends(fig, axes):
         loc = "lower " if bottom else "upper "
         # two legends side by side, centred as a block around x = 0.5
         l1 = fig.legend(handles=series_handles(), ncol=LEGEND_NCOL_SERIES,
-                        loc=loc + "right", bbox_to_anchor=(0.5 - LEGEND_GAP / 2, y),
+                        loc=loc + "right", bbox_to_anchor=(0.35 - LEGEND_GAP / 2, y),
                         fontsize=fs, title="Series", title_fontsize=fs,
                         frameon=True)
         fig.legend(handles=stat_handles(), ncol=LEGEND_NCOL_STATS,
-                   loc=loc + "left", bbox_to_anchor=(0.5 + LEGEND_GAP / 2, y),
+                   loc=loc + "left", bbox_to_anchor=(0.35 + LEGEND_GAP / 2, y),
                    fontsize=fs, title="Statistics", title_fontsize=fs,
                    frameon=True)
     elif LEGEND_MODE == "per_axes":
@@ -95,7 +95,9 @@ def add_legends(fig, axes):
 
 def aggregate(runs:pd.DataFrame, fields=PLOT_FIELDS):
     """For each n_1: mean, variance and number of runs of each field."""
-    return runs.groupby("n_1")[fields].agg(["mean", "var", "count", "min", "max"]).sort_index()
+    runs=runs.groupby("n_1")[fields].agg(["mean", "var", "count", "min", "max"]).sort_index()
+    print('here',runs.sort_index().to_string())
+    return runs
 
 
 
@@ -112,11 +114,14 @@ def plot(runs: pd.DataFrame, title: str| None= None, rank_method: None|  str='fl
         raise ValueError(f"Missing required columns: {missing}, is the rank_methodconsistant with the one used to generate the runs?")
     fig, axes = plt.subplots(1, len(fields), figsize=(6 * len(fields), 4))
     axes = np.atleast_1d(axes)
-    labels={'rank_full'+suffix: rf"$\mathrm{{rank}}\mathbf{{D}}f(\theta,X)$",
+    labels={'rank_full'+suffix: rf"$\mathrm{{rank}}(\mathbf{{D}}f(\theta,X))$",
             'pattern_rank'+suffix:rf"$\mathrm{{rank}}(D)$",
-            'num_distinct_pat'+suffix:rf"$|\mathcal{{A}}(\theta,X)|$"}
+            'num_distinct_pat'+suffix:rf"$|\mathcal{{A}}(\theta,X)|$",
+            'rank_rho'+suffix: rf"$\mathrm{{rank}}(J_{{\theta^f}})$",
+            'rank_rest'+suffix:rf"$\mathrm{{rank}}(J_{{rest}})$"} 
     g = runs.groupby("hidden_dim")
     n1 = g.size().index.values
+    print(g.size())
     q_lo, q_hi = q
 
     for ax, f in zip(axes, fields):
@@ -126,7 +131,7 @@ def plot(runs: pd.DataFrame, title: str| None= None, rank_method: None|  str='fl
         lo_crit  = g[f+suffix].quantile(q_lo).values
         hi_crit  = g[f+suffix].quantile(q_hi).values
 
-        line, = ax.plot(n1, med_crit, "o-",color=COLOR_CRITICAL)#l,bel=label_crit + " (median)")
+        line, = ax.plot(n1, med_crit, "o-",color=COLOR_CRITICAL) #label=label_crit + " (median)")
         c = line.get_color()
         ax.fill_between(n1, lo_crit, hi_crit, color=c, alpha=0.2)
                        # label=labels[f+suffix] + f" ({int(q_lo*100)}-{int(q_hi*100)}%)")
@@ -152,11 +157,11 @@ def plot(runs: pd.DataFrame, title: str| None= None, rank_method: None|  str='fl
         ax.set_xlabel(r"$n_1$")
         ax.set_ylabel("value")
         ax.grid(alpha=0.3)
-
         ax.legend(ncol=2, fontsize=9, loc="best")
+        ax.set_title(labels[f+suffix])
         if logx:
             ax.set_xscale("log")
-    fig.suptitle(title)
+    #fig.suptitle(title)
     fig.tight_layout(rect=(0, BOTTOM_MARGIN, 1, 1))
     add_legends(fig,axes)
     return fig, axes
@@ -170,7 +175,7 @@ def main():
 
     parser.add_argument("--dataframe_path",type=str,default=None,help="Path to the already computed dataframe")
 
-    parser.add_argument("--rank_method",type=str,default=None, help='rankk_method. If not passed, infered from the dataframe args. Needs to be consistent')
+    parser.add_argument("--rank_method",type=str,default=None, help='rank_method. If not passed, infered from the dataframe args. Needs to be consistent')
 
     parser.add_argument("--show_min_max",action=argparse.BooleanOptionalAction,default=True, help='also plot the curves of min and max values')
 

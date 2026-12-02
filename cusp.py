@@ -3,7 +3,7 @@ cusp.py
 
 Look at how the output of a trained R -> R network, evaluated on the training
 inputs, moves when only the feature-map parameters theta^f (the parameters of
-of the feature transformation, i.e. every parameter whose name starts with "rho.") are perturbed.
+rho, i.e. every parameter whose name starts with "rho.") are perturbed.
 
     f(theta, X) in R^N        output of the network on the N training points
     P in R^(N x m)            Gaussian projection matrix, entries ~ N(0, sigma^2)
@@ -14,11 +14,11 @@ and, for each direction d_i and t in [t_min, t_max], the curve
 
     t  ->  P^T f(theta + t * d_i, X)   in R^m      (m = --proj-dim)
 
-is plotted: left, its m coordinates as functions of t; right (m >= 2), the planar
-curve of the first two coordinates, coloured by t, whose corners/cusps are the
-interesting points. The t's at which the activation pattern of the hidden
-layer (on X) changes are marked with thin grey vertical lines: a kink of the
-curve can only happen there.
+is plotted, one panel per direction: the planar curve of the first two coordinates,
+coloured by t, whose corners/cusps are the interesting points. A black cross marks
+every t at which the activation pattern of the hidden layer (on X) changes (a kink
+of the curve can only happen there), and a star marks t = 0. With --proj-dim 1 there
+is no planar curve: the single coordinate is plotted against t instead.
 
     python cusp.py BASE_DIR RUN_FOLDER DATASET_PATH --seed 0 --sigma 1.0 -n 4 --t-range -0.5 0.5
 
@@ -26,19 +26,16 @@ BASE_DIR/RUN_FOLDER/model_weights.pt is rebuilt with build_network, and X is the
 training input of DATASET_PATH (load_dataset). Adjust the two imports below to
 where those functions live in your project.
 '''
-
+import torch
+from buildnetwork import build_network,DEFAULT_DATASET_PATH          # adjust: your function building the network from model_weights.pt
+from helper import load_dataset   
 import argparse
 import copy
 from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
-import torch
 import matplotlib.pyplot as plt
-
-from buildnetwork import build_network, DEFAULT_DATASET_PATH        
-from helper import load_dataset            
-from compute_ranks import _resolve_dataset_path
 
 RHO_PREFIX = "rho."       # parameters of the feature map: theta^f
 
@@ -67,9 +64,9 @@ def load_X(dataset_path):
     the usual return shapes: X directly, a dict with "X_train", or a tuple whose
     first element is one of those (e.g. (datas, hyperparams) or (X_train, Y_train, ...)).
     """
-    (X_train,_,_,_),_ = load_dataset(_resolve_dataset_path(dataset_path))
+    (X_train,_,_,_),_=load_dataset(dataset_path)
     return X_train
-    
+
 # ============================================================
 # The network as a function of theta^f
 # ============================================================
@@ -150,38 +147,49 @@ def curves_along_directions(eval_fn, theta0, dirs, P, ts):
 # ============================================================
 
 def plot_cusps(ts, coords, changes, proj0, title=""):
-    """One row per direction: coordinates vs t (left), planar curve coloured by t (right, if m >= 2)."""
+    """
+    One panel per direction: the planar curve t -> (proj 1, proj 2) of P^T f(theta + t d, X),
+    coloured by t, with a black cross at every t where the activation pattern of the hidden
+    layer changes and a star at t = 0. With a single projected coordinate (m = 1) the
+    coordinate is plotted against t instead.
+    """
     n_dirs, _, m = coords.shape
-    n_cols = 2 if m >= 2 else 1
-    fig, axes = plt.subplots(n_dirs, n_cols, figsize=(6 * n_cols, 3.2 * n_dirs), squeeze=False)
+    n_cols = min(n_dirs, 3)
+    n_rows = int(np.ceil(n_dirs / n_cols))
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(5.5 * n_cols, 5 * n_rows), squeeze=False)
+    axes_flat = axes.ravel()
 
     for i in range(n_dirs):
-        ax = axes[i, 0]
-        for j in range(m):
-            ax.plot(ts, coords[i, :, j], lw=1.2, label=f"proj {j + 1}")
-        lo, hi = ax.get_ylim()
-        if changes[i].any():
-            ax.vlines(ts[changes[i]], lo, hi, color="gray", alpha=0.25, lw=0.6)
-        ax.axvline(0.0, color="k", lw=0.6, ls=":")
-        ax.set_ylim(lo, hi)
-        ax.set_xlabel("t")
-        ax.set_ylabel(r"$P^\top f(\theta+t\,d,X)$")
-        ax.set_title(f"direction {i}: {int(changes[i].sum())} activation-pattern change(s)")
-        if m > 1:
-            ax.legend(fontsize=8)
+        ax = axes_flat[i]
+        c, ch = coords[i], changes[i]
+        n_changes = int(ch.sum())
+        change_label = f"activation pattern change ({n_changes})"
 
-        if n_cols == 2:
-            ax2 = axes[i, 1]
-            c = coords[i]
-            ax2.plot(c[:, 0], c[:, 1], color="lightgray", lw=0.8, zorder=1)
-            sc = ax2.scatter(c[:, 0], c[:, 1], c=ts, s=6, cmap="coolwarm", zorder=2)
-            ax2.plot(proj0[0], proj0[1], marker="*", color="k", ms=1, ls="none", zorder=3, label="t = 0")
-            ax2.set_aspect("equal", adjustable="datalim")
-            ax2.set_xlabel("proj 1")
-            ax2.set_ylabel("proj 2")
-            ax2.set_title("planar curve (coloured by t)")
-            ax2.legend(fontsize=8)
-            fig.colorbar(sc, ax=ax2, label="t")
+        if m >= 2:
+            ax.plot(c[:, 0], c[:, 1], color="lightgray", lw=0.8, zorder=1)
+            sc = ax.scatter(c[:, 0], c[:, 1], c=ts, s=6, cmap="coolwarm", zorder=2)
+            if n_changes:
+                ax.plot(c[ch, 0], c[ch, 1], marker="x", color="k", ms=1, mew=0.9, ls="none",
+                        zorder=3, label=change_label)
+            ax.plot(proj0[0], proj0[1], marker="*", color="k", ms=3, ls="none", zorder=4, label="t = 0")
+            ax.set_aspect("equal", adjustable="datalim")
+            ax.set_xlabel("proj 1")
+            ax.set_ylabel("proj 2")
+            fig.colorbar(sc, ax=ax, label="t")
+        else:
+            ax.plot(ts, c[:, 0], lw=1.2, zorder=1)
+            if n_changes:
+                ax.plot(ts[ch], c[ch, 0], marker="x", color="k", ms=1, mew=0.9, ls="none",
+                        zorder=3, label=change_label)
+            ax.plot(0.0, proj0[0], marker="*", color="k", ms=12, ls="none", zorder=4, label="t = 0")
+            ax.set_xlabel("t")
+            ax.set_ylabel(r"$P^\top f(\theta+t\,d,X)$")
+
+        ax.set_title(f"direction {i}: {n_changes} activation-pattern change(s)")
+        ax.legend(fontsize=8)
+
+    for ax in axes_flat[n_dirs:]:
+        ax.axis("off")
 
     fig.suptitle(title)
     fig.tight_layout()
@@ -193,9 +201,9 @@ def plot_cusps(ts, coords, changes, proj0, title=""):
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description="Project the network output when only theta^f (rho) is perturbed.")
-    p.add_argument("base_dir")
-    p.add_argument("run_folder", help="folder inside base_dir containing model_weights.pt")
-    p.add_argument("--dataset_path",type=str, default=DEFAULT_DATASET_PATH)
+    p.add_argument("--base_dir",default='reg_experiments_cusp')
+    p.add_argument("--run_folder", help="folder inside base_dir containing model_weights.pt")
+    p.add_argument("--dataset_path",default=DEFAULT_DATASET_PATH)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--sigma", type=float, default=1.0, help="std of the Gaussian projection matrix")
     p.add_argument("-n", "--n-dirs", type=int, default=4, help="number of random directions")
@@ -237,7 +245,7 @@ def main(argv=None):
         print(f"  direction {i}: {int(changes[i].sum())} activation-pattern change(s) along t")
 
     fig = plot_cusps(ts, coords, changes, proj0,
-                     title=f"{args.run_folder}   seed={args.seed}  sigma={args.sigma}")
+                     title=rf"{args.run_folder}   seed={args.seed}  $\sigma$={args.sigma}")
     if args.save:
         fig.savefig(args.save, dpi=150)
         print(f"Saved to {args.save}")

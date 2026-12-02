@@ -385,7 +385,7 @@ def _lower_from_pattern(pattern, W2, w2_tol=0.0):
     lower=0
     W2 = np.atleast_2d(np.asarray(W2))
     for k in range(W2.shape[0]):
-        A = np.where(np.any(np.abs(W2[k,:]) > w2_tol, axis=0))[0]
+        A = np.flatnonzero(np.abs(W2[k, :]) > w2_tol)
 
         if len(A) > 0:
             lower += int(np.linalg.matrix_rank(D[:, A].astype(np.float64))) #(160 x n_1) matrix, so is stable.
@@ -394,7 +394,7 @@ def _lower_from_pattern(pattern, W2, w2_tol=0.0):
     return lower, D.shape[0]
 
 
-def compute_lower(model, X,lower_mode, device='cpu', w2_tol=0.0,):
+def compute_lower(model,nf, X_train,mode, device='cpu', w2_tol=0.0,):
     """
     lower for one trained network: activation patterns of `model` on the
     training inputs X (see _lower_from_pattern for the definition).
@@ -402,14 +402,21 @@ def compute_lower(model, X,lower_mode, device='cpu', w2_tol=0.0,):
     Returns (lower, n_distinct_patterns).
     """
     with torch.no_grad():
-        pattern = model.activation_pattern(X.to(device))
+        pattern = model.activation_pattern(X_train.to(device))
     pattern = (pattern > 0).cpu().numpy()
     W2 = model.W2.detach().cpu().numpy()
-    lower, Card_A=_lower_from_pattern(pattern, W2, w2_tol=w2_tol)
-    return lower if lower_mode=='p_rank' else W2.shape[0]*np.ceil(np.log2(Card_A))
+    lower, Card_A =_lower_from_pattern(pattern, W2, w2_tol=w2_tol)
+
+    if mode=="p_rank":
+        return lower
+    if mode =="num_distinct_pat" or mode=="num_distinct_pat_rest":
+        return W2.shape[0]*np.ceil(np.log2(Card_A))
+    if mode=="rho":
+        return min(X_train.shape[0],nf)
+    raise ValueError(f"Unknow mode {mode}")
 
 
-def compute_upper(output_dim, seq_len, embed_dim, pattern_count, rho,upper_mode,X_train,keep_feature=True):
+def compute_upper(output_dim, seq_len, embed_dim, pattern_count,pattern_rank, nf,X_train,mode):
     """
     upper = output_dim * (seq_len * embed_dim + 1) * pattern_count + min(# parameters in rho, number of training samples)
 
@@ -419,15 +426,19 @@ def compute_upper(output_dim, seq_len, embed_dim, pattern_count, rho,upper_mode,
 
     keep_feature=True: add the constant n_f, if False, drop it
     """
-    n_rho_params = sum(p.numel() for p in rho.parameters()) if keep_feature else 0
-    return output_dim * (seq_len * embed_dim + 1) * pattern_count + min(n_rho_params,X_train.shape[0]) if upper_mode=="n_distinct" else \
-        output_dim * (2*(seq_len * embed_dim + 1) * pattern_count+1) + min(n_rho_params,X_train.shape[0])
-
-
+    if mode=="p_rank":
+        return output_dim * (2*(seq_len * embed_dim + 1) * pattern_rank+1) + min(nf,X_train.shape[0])
+    if mode =="num_distinct_pat":
+        return output_dim * (seq_len * embed_dim + 1) * pattern_count + min(nf,X_train.shape[0])
+    if mode=="num_distinct_pat_rest":
+        return output_dim * (seq_len * embed_dim + 1) * pattern_count 
+    if mode=="rho":
+        return 0
+    raise ValueError(f"Unknow mode {mode}")
 # ── Use to plot the singualr values of the jacobian and partial jacobian in log_scale ────────────────────────────
 
 
-def rank_spectra(J, layout, rho_prefix="rho.", window=8, same_rtol=1e-10, keep=110,
+def rank_spectra(J, layout, rho_prefix="rho.", window=8, same_rtol=1e-10, keep=100,
                  save=None, show=True,title=None):
     if J is None:
         raise ValueError("J is None: call jacobian(...) without return_jacobian=False.")
@@ -553,8 +564,8 @@ def rank_spectra(J, layout, rho_prefix="rho.", window=8, same_rtol=1e-10, keep=1
                         label=f"{k} original (own-cutoff rank {rank_own[k]})")
             if keep is not None:
                 sk = np.where(sv_keep[k] > 0, sv_keep[k], floor)
-                ax.semilogy(idx[sl], sk[sl], ":", color=colors[k], lw=2.5, alpha=0.9,
-                            label=f"{k} truncated, keep={keep} (zeros drawn at floor)")
+                #ax.semilogy(idx[sl], sk[sl], ":", color=colors[k], lw=2.5, alpha=0.9,
+                #            label=f"{k} truncated, keep={keep} (zeros drawn at floor)")
                 ax.semilogy(idx[sl], sv_rebuilt[k][sl], "--", color=colors[k], lw=1.4,
                             marker="x", ms=3.5,
                             label=f"{k} rebuilt from truncated SVD, re-decomposed")
@@ -566,12 +577,12 @@ def rank_spectra(J, layout, rho_prefix="rho.", window=8, same_rtol=1e-10, keep=1
         ax.set_xlabel("index k"); ax.set_ylabel(r"$\sigma_k$")
         ax.set_title("zoom around the ranks" if zoom else "full spectrum")
         ax.grid(alpha=0.3, which="both")
-    axes[0].legend(fontsize=6.5, loc="upper right")
+    #axes[0].legend(fontsize=6.5, loc="upper right")
     line1 = "solid: original"
     if keep is not None:
         line1 += "; dotted thick: truncated (exact zeros); dashed with x: rebuilt matrix, SVD recomputed"
     line2 = "thin dash-dot: own cutoff" + ("; thin dash-dot-dot: same-rtol cutoff" if same_rtol else "")
-    fig.suptitle(f"Singular values ({title}\n{line1})\n{line2}", fontsize=9)
+    #fig.suptitle(f"Singular values ({title}\n{line1})\n{line2}", fontsize=9)
     fig.tight_layout()
     if save:
         fig.savefig(save, dpi=150)
