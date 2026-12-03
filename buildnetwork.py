@@ -276,6 +276,6 @@ def plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH, out_dir=None,
     return fig, ax
 
 if __name__=="__main__":
-    run_dir=Path('reg_experiments_cusp')/ 'run_47.77_h10_1126_1' 
-    fig,ax=plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH)
+    run_dir=Path('reg_experiments_attention_init_new')/ 'run_47.77_h10_1202_74'  #Warning, percevied pattern is the pattern perceived from x_plot, therefore may be 
+    fig,ax=plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH)  #slighly different the percevied pattern from X_train
     plt.show()

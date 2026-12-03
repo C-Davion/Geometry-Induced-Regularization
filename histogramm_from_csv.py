@@ -82,7 +82,8 @@ def plot_rank_histograms(
     bins=30,
     x_label=None,
     output=None,
-    rank_method='float64'
+    rank_method='float64',
+    label="hidden_dim"
 ):
     """
     Plot critical-point and initialisation histograms.
@@ -185,11 +186,14 @@ def plot_rank_histograms(
     fig, ax = plt.subplots(figsize=(11, 6))
 
     handles = []
+    labels={'hidden_dim':(r"$n_1=$",1),
+            'scale':(r"scale=",3)}
 
     for (filt, sub), color, a_crit, a_init in zip(
         groups, colors, crit, init
     ):
-
+        
+        string,index=labels[label]
         # Critical point: filled histogram
         if len(a_crit):
             a_crit=a_crit[:50] if len(a_crit)>=50 else a_crit
@@ -216,7 +220,7 @@ def plot_rank_histograms(
             Patch(
                 facecolor=color,
                 alpha=0.6,
-                label=rf"$n_1$={filt[1]}, $\,${len(a_crit)} samples",
+                label=string+f"{filt[index]}"+rf"$\,$,{len(a_crit)} samples",
             )
         )
 
@@ -282,7 +286,7 @@ def parse_args():
         description="Plot rank histograms from a CSV file."
     )
 
-    parser.add_argument("--input",type=str,default="histo_common_tol__float64.csv",help="Input CSV file.")
+    parser.add_argument("--input",type=str,nargs="+",default=["histo_common_tol__float64.csv"],help="One or several input CSV files.")
 
     parser.add_argument("--rank_method",type=str,default=None,help="rank_method, if non infered from the input file name")
 
@@ -290,6 +294,8 @@ def parse_args():
 
     parser.add_argument("--filters",nargs="+",
     default=["False,10,uniform_bias,1.0","False,140,uniform_bias,1.0",],help="Filters in the format: bool,n1,bias_type,bias_value.")
+
+    parser.add_argument("--label",type=str,default="hidden_dim",choices=["hidden_dim","scale"],help="which label to put in the histograms")
 
     parser.add_argument("--output",type=str,default=None,help="path to save fig")
 
@@ -309,14 +315,15 @@ def main():
             float(init_scale),
         ))
 
-    df = _read_df(args.input)
+    df = pd.concat([_read_df(file) for file in args.input],ignore_index=True)
 
     fig, ax, groups = plot_rank_histograms(
         df,
         args.rank,
         filters=filters,
         rank_method=rank_method,
-        output=args.output
+        output=args.output,
+        label=args.label
     )
 
 
