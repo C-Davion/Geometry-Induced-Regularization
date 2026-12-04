@@ -112,7 +112,7 @@ def main():
     parser.add_argument("--base_dirs",nargs="+",default=["reg_experiments_attention_init"],help="One or more base directories.")
 
     parser.add_argument("--hidden_dims",nargs="+",type=int,default=[10, 20, 40, 60, 80, 100, 120, 140, 
-                    160, 180,200, 220, 240, 300, 360, 420, 480],help="Hidden dimensions to include.")
+                    160, 180,200, 220, 240,260, 320, 360],help="Hidden dimensions to include.")
 
     parser.add_argument("--random_sampling",action="store_true",help="Filters the runs issued of random sampling")
 

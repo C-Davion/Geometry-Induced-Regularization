@@ -18,9 +18,9 @@ from matplotlib import pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
-PLOT_FIELDS=['rank_full','rank_rho','rank_rest'] 
+PLOT_FIELDS=['rank_full']#,'rank_rho','rank_rest'] 
 #PLOT_FIELDS=['num_distinct_pat','pattern_rank']
-INIT_PLOT_FIELDS=['init_'+quant for quant in PLOT_FIELDS]
+#INIT_PLOT_FIELDS=['init_'+quant for quant in PLOT_FIELDS]
 
 #Colors and NAME
 COLOR_CRITICAL = "tab:blue"
@@ -114,7 +114,7 @@ def plot(runs: pd.DataFrame, title: str| None= None, rank_method: None|  str='fl
         raise ValueError(f"Missing required columns: {missing}, is the rank_methodconsistant with the one used to generate the runs?")
     fig, axes = plt.subplots(1, len(fields), figsize=(6 * len(fields), 4))
     axes = np.atleast_1d(axes)
-    labels={'rank_full'+suffix: rf"$\mathrm{{rank}}(\mathbf{{D}}f(\theta,X))$",
+    labels={'rank_full'+suffix: rf"$\mathrm{{rank}}(\mathbf{{D}}f(\theta,X))$"+" computed with stable rank",
             'pattern_rank'+suffix:rf"$\mathrm{{rank}}(D)$",
             'num_distinct_pat'+suffix:rf"$|\mathcal{{A}}(\theta,X)|$",
             'rank_rho'+suffix: rf"$\mathrm{{rank}}(J_{{\theta^f}})$",
@@ -163,7 +163,7 @@ def plot(runs: pd.DataFrame, title: str| None= None, rank_method: None|  str='fl
             ax.set_xscale("log")
     #fig.suptitle(title)
     fig.tight_layout(rect=(0, BOTTOM_MARGIN, 1, 1))
-    add_legends(fig,axes)
+    #add_legends(fig,axes)
     return fig, axes
 
 def main():

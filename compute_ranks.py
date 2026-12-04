@@ -64,7 +64,8 @@ _METHOD_SPECS = {
     "float64":       (torch.float64,  None,       False), #n_1=10 rtol=2e-13,n_1=100 rtol=2e-11
     "stable_rank":   (torch.float64,  None,       True),
     "float641e-12":  (torch.float64, 1e-12,      False), #use this one maybe to 1e-11
-    "float641e-6":   (torch.float64,1e-6,        False)
+    "float641e-6":   (torch.float64,1e-6,        False),
+    "float32":       (torch.float32, None, False)
 } 
 Keys = Union[str, Sequence[str]]
 
