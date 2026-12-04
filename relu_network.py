@@ -25,6 +25,122 @@ class IdentityFeatureMap(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return x
+class LinearFeatureAttention(nn.Module):
+    """
+
+        x: (batch,)
+        output: (batch, seq_len, embed_dim)
+
+    Trainable parameters:
+        E       : (seq_len,embded_dim)
+        B       : (seq_len,embded_dim)
+        attention parameters
+    """
+
+    def __init__(self,seq_len: int = 8,embed_dim: int = 32,init_scale=3.0) -> None:
+        super().__init__()
+        self.seq_len = seq_len
+        self.embed_dim = embed_dim
+        self.output_dim=seq_len*embed_dim
+        self.init_scale=init_scale
+        # --------------------------------------------------
+        # Feature-specific embeddings
+        #
+        # E_i ∈ R^embed_dim for each of the 8 features
+        # E ∈ R^(seq_len × embed_dim)
+        # Feature-specific bias
+        # B ∈ R^(seq_len × 32)
+        # Single-head self-attention
+        #
+        # All projection matrices/biases inside this module
+        # are trainable by default.
+        # --------------------------------------------------
+        self.E = nn.Parameter(torch.randn(seq_len, embed_dim) * self.init_scale)
+        self.B = nn.Parameter(torch.zeros(seq_len, embed_dim))
+        self.attention = nn.MultiheadAttention(embed_dim=embed_dim,num_heads=1,batch_first=True,)
+
+    def forward(self,x: torch.Tensor,) -> torch.Tensor:
+
+        # ----------------------------------------------
+        # Accept:
+        #   (batch,)
+        # or
+        #   (batch, 1)
+        # ----------------------------------------------
+        if x.dim() == 1:
+            x = x.unsqueeze(-1)
+
+        if x.dim() != 2 or x.shape[-1] != 1:
+            raise ValueError(
+                f"Expected x to have shape (batch,) or (batch, 1), "
+                f"got {tuple(x.shape)}"
+            )
+
+
+        # ----------------------------------------------
+        z = x @ torch.ones(self.seq_len,dtype=x.dtype).unsqueeze(-1).T.to(x.device)
+        #z=[x,x,x,x,x,x,]
+        # ----------------------------------------------
+        # Turn the 8 scalar features into 8 tokens.
+        #
+        # z.unsqueeze(-1):
+        #       (batch, seq_len, 1)
+        #
+        # E:
+        #       (seq_len, embed_dim)
+        #
+        # Broadcasting gives:
+        #       (batch, seq_len, embed_dim)
+        #
+        # H[b, i, :] = z[b, i] * E[i, :] + B[i, :]
+        # ----------------------------------------------
+        H = z.unsqueeze(-1) * self.E + self.B
+
+        # ----------------------------------------------
+        # Self-attention across the  seq_len tokens.
+        #
+        # H:
+        #       (batch, seq_len, embed_dim)
+        #
+        # Attention operates over dimension 8.
+        # ----------------------------------------------
+        H_att, attention_weights = self.attention(H,H,H,)
+
+        # H_att:(batch, 8, 32)
+        return H_att
+    def get_parameters(self):
+        """
+        Return all trainable parameters as a Python dictionary.
+
+        The returned object contains only Python lists/floats,
+        so it is directly JSON serializable.
+        """
+
+        return {
+            "Embed": self.E.detach().cpu().tolist(),
+            "Bias": self.B.detach().cpu().tolist(),
+
+            "attention": {
+                "in_proj_weight":self.attention.in_proj_weight.detach().cpu().tolist(),
+
+                "in_proj_bias":self.attention.in_proj_bias.detach().cpu().tolist(),
+
+                "out_proj_weight":self.attention.out_proj.weight.detach().cpu().tolist(),
+
+                "out_proj_bias":self.attention.out_proj.bias.detach().cpu().tolist(),
+            },
+        }
+    def get_parameter_count(self):
+        """
+        Return the total number of trainable parameters.
+        """
+        return sum(
+            p.numel()
+            for p in self.parameters()
+            if p.requires_grad
+        )
+    formula="x->z=[x,x,x,x,...]>H_i=z_iE_i+b_i->single head self Attention"
+
 
 
 # ── Network ───────────────────────────────────────────────────────────────────
@@ -131,8 +247,8 @@ class OneHiddenLayerReLUNet(nn.Module):
         features=self._features(x)
         if features.dim()>2:
             features=torch.reshape(features,(features.shape[0],-1))
-        else:
-            raise RuntimeError("Expected something of size (batch, feature dim), got something a tensor of 1 axis.")
+        elif features.dim() < 2:
+            raise RuntimeError("Expected a tensor of at least 2 dimensions.")
         return features@ self.W1.T + self.b1
 
     # ------------------------------------------------------------------
@@ -266,209 +382,75 @@ class LinearFeatureMap(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return x @ self.A.T + self.c
 
-
-class LinearFeatureAttention(nn.Module):
+class AttentionFeatureMap(nn.Module):
+    """
+    Feature map based on a linear projection followed by single-head
+    self-attention.
+    Input:
+        x: (..., seq_len)
+           Each scalar x_i is projected from R -> R^{model_dim}.
+    Output:
+        (..., seq_len, model_dim)
     """
 
-        x: (batch,)
-        output: (batch, seq_len, embed_dim)
-
-    Trainable parameters:
-        E       : (seq_len,embded_dim)
-        B       : (seq_len,embded_dim)
-        attention parameters
-    """
-
-    def __init__(self,seq_len: int = 8,embed_dim: int = 32,init_scale=3.0) -> None:
+    def __init__(self,input_dim:int, model_dim: int) -> None:
         super().__init__()
-        self.seq_len = seq_len
-        self.embed_dim = embed_dim
-        self.output_dim=seq_len*embed_dim
-        self.init_scale=init_scale
-        # --------------------------------------------------
-        # Feature-specific embeddings
-        #
-        # E_i ∈ R^embed_dim for each of the 8 features
-        # E ∈ R^(seq_len × embed_dim)
-        # --------------------------------------------------
-        self.E = nn.Parameter(torch.randn(seq_len, embed_dim) * self.init_scale)
-        # --------------------------------------------------
-        # Feature-specific bias
-        #
-        # B ∈ R^(seq_len × 32)
-        # --------------------------------------------------
-        self.B = nn.Parameter(torch.zeros(seq_len, embed_dim))
 
-        # --------------------------------------------------
+        self.input_dim = input_dim
+        self.output_dim = model_dim
+        self.model_dim = model_dim
+
+        # Linear map R -> R^{model_dim}
+        self.A = nn.Parameter(torch.randn(model_dim, 1) * 0.1)
         # Single-head self-attention
-        #
-        # All projection matrices/biases inside this module
-        # are trainable by default.
-        # --------------------------------------------------
-        self.attention = nn.MultiheadAttention(embed_dim=embed_dim,num_heads=1,batch_first=True,)
-
-    def forward(self,x: torch.Tensor,) -> torch.Tensor:
-
-        # ----------------------------------------------
-        # Accept:
-        #   (batch,)
-        # or
-        #   (batch, 1)
-        # ----------------------------------------------
-        if x.dim() == 1:
-            x = x.unsqueeze(-1)
-
-        if x.dim() != 2 or x.shape[-1] != 1:
-            raise ValueError(
-                f"Expected x to have shape (batch,) or (batch, 1), "
-                f"got {tuple(x.shape)}"
-            )
-
-
-        # ----------------------------------------------
-        z = x @ torch.ones(self.seq_len,dtype=x.dtype).unsqueeze(-1).T.to(x.device)
-        #z=[x,x,x,x,x,x,]
-        # ----------------------------------------------
-        # Turn the 8 scalar features into 8 tokens.
-        #
-        # z.unsqueeze(-1):
-        #       (batch, seq_len, 1)
-        #
-        # E:
-        #       (seq_len, embed_dim)
-        #
-        # Broadcasting gives:
-        #       (batch, seq_len, embed_dim)
-        #
-        # H[b, i, :] = z[b, i] * E[i, :] + B[i, :]
-        # ----------------------------------------------
-        H = z.unsqueeze(-1) * self.E + self.B
-
-        # ----------------------------------------------
-        # Self-attention across the  seq_len tokens.
-        #
-        # H:
-        #       (batch, seq_len, embed_dim)
-        #
-        # Attention operates over dimension 8.
-        # ----------------------------------------------
-        H_att, attention_weights = self.attention(H,H,H,)
-
-        # H_att:(batch, 8, 32)
-        return H_att
-    def get_parameters(self):
-        """
-        Return all trainable parameters as a Python dictionary.
-
-        The returned object contains only Python lists/floats,
-        so it is directly JSON serializable.
-        """
-
-        return {
-            "E": self.E.detach().cpu().tolist(),
-            "B": self.B.detach().cpu().tolist(),
-
-            "attention": {
-                "in_proj_weight":self.attention.in_proj_weight.detach().cpu().tolist(),
-
-                "in_proj_bias":self.attention.in_proj_bias.detach().cpu().tolist(),
-
-                "out_proj_weight":self.attention.out_proj.weight.detach().cpu().tolist(),
-
-                "out_proj_bias":self.attention.out_proj.bias.detach().cpu().tolist(),
-            },
-        }
-    def get_parameter_count(self):
-        """
-        Return the total number of trainable parameters.
-        """
-        return sum(
-            p.numel()
-            for p in self.parameters()
-            if p.requires_grad
+        self.attention = nn.MultiheadAttention(
+            embed_dim=model_dim,
+            num_heads=1,
+            batch_first=True,
         )
-    formula="x->z=[x,x,x,x,...]>H_i=z_iE_i+b_i->single head self Attention"
 
-class LinearFeatureAttention2D(nn.Module):
-    def __init__(self, seq_len=8, embed_dim=32, input_dim=2, init_scale=3.0, scheme="mixed"):
-        super().__init__()
-        self.seq_len, self.embed_dim, self.input_dim = seq_len, embed_dim, input_dim
-        self.output_dim = seq_len * embed_dim
-
-        self.E = nn.Parameter(torch.randn(seq_len, input_dim, embed_dim) * init_scale)  # E_s ∈ R^{d_in × D}
-        self.B = nn.Parameter(torch.zeros(seq_len, embed_dim))
-        self.attention = nn.MultiheadAttention(embed_dim=embed_dim, num_heads=1, batch_first=True)
-
-        # which token sees which coordinate
-        mask = torch.ones(seq_len, input_dim, 1)
-        if scheme == "separate":
-            s = torch.arange(seq_len)
-            mask.zero_()
-            mask[s, (s * input_dim) // seq_len] = 1.0      # S=8, d_in=2: tokens 0-3 -> x, 4-7 -> y
-        elif scheme != "mixed":
-            raise ValueError(f"scheme must be 'mixed' or 'separate', got {scheme!r}")
-        self.register_buffer("mask", mask, persistent=False)   # not in state_dict: rebuilt from (S, d_in, scheme)
-
-    def forward(self, u):
-        if u.dim() == 1:                                   # (batch,) only valid when input_dim == 1
-            u = u.unsqueeze(-1)
-        if u.dim() != 2 or u.shape[-1] != self.input_dim:
-            raise ValueError(f"Expected u of shape (batch, {self.input_dim}), got {tuple(u.shape)}")
-
-        H = torch.einsum("bi,sid->bsd", u, self.E * self.mask) + self.B   # (batch, S, D)
-        H_att, _ = self.attention(H, H, H)
-        return H_att
-    def get_parameters(self):
-            """
-            Return all trainable parameters as a Python dictionary.
-    
-            The returned object contains only Python lists/floats,
-            so it is directly JSON serializable.
-            """
-    
-            return {
-                "E": self.E.detach().cpu().tolist(),
-                "B": self.B.detach().cpu().tolist(),
-    
-                "attention": {
-                    "in_proj_weight":self.attention.in_proj_weight.detach().cpu().tolist(),
-    
-                    "in_proj_bias":self.attention.in_proj_bias.detach().cpu().tolist(),
-    
-                    "out_proj_weight":self.attention.out_proj.weight.detach().cpu().tolist(),
-    
-                    "out_proj_bias":self.attention.out_proj.bias.detach().cpu().tolist(),
-                },
-            }
-    def get_parameter_count(self):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
-        Return the total number of trainable parameters.
+        Parameters
+        ----------
+        x : torch.Tensor
+            Shape (..., seq_len).
+
+        Returns
+        -------
+        torch.Tensor
+            Shape (..., seq_len, model_dim).
         """
-        return sum(
-            p.numel()
-            for p in self.parameters()
-            if p.requires_grad
+
+        # Remember arbitrary batch dimensions
+        batch_shape = x.shape[:-1]
+        seq_len = x.shape[-1]
+
+        # Flatten arbitrary batch dimensions
+        x = x.reshape(-1, seq_len)
+
+        # Add feature dimension:
+        # (batch, seq_len) -> (batch, seq_len, 1)
+        x = x.unsqueeze(-1)
+
+        # Linear projection:
+        # z_i = A x_i + c
+        #
+        # (batch, seq_len, 1) @ (1, model_dim)
+        # -> (batch, seq_len, model_dim)
+        z = x @ self.A.T
+
+        # Single-head self-attention
+        z, _ = self.attention(z, z, z)
+
+        # Restore original batch dimensions
+        return z.reshape(
+            *batch_shape,
+            seq_len,
+            self.model_dim,
         )
-    @classmethod
-    def from_parameters(cls, params: dict) -> "LinearFeatureAttention":
-        """Rebuild a module from the dictionary returned by get_parameters()."""
-        E = torch.tensor(params["E"], dtype=torch.float32)
-        seq_len, input_dim, embed_dim = E.shape
-        rho = cls(seq_len=seq_len, embed_dim=embed_dim, input_dim=input_dim,
-                  scheme=params.get("scheme", "mixed"))
-        att = params["attention"]
-        with torch.no_grad():
-            rho.E.copy_(E)
-            rho.B.copy_(torch.tensor(params["B"], dtype=torch.float32))
-            rho.attention.in_proj_weight.copy_(torch.tensor(att["in_proj_weight"], dtype=torch.float32))
-            rho.attention.in_proj_bias.copy_(torch.tensor(att["in_proj_bias"], dtype=torch.float32))
-            rho.attention.out_proj.weight.copy_(torch.tensor(att["out_proj_weight"], dtype=torch.float32))
-            rho.attention.out_proj.bias.copy_(torch.tensor(att["out_proj_bias"], dtype=torch.float32))
-        return rho
-    formula="(x,y)->h_sj=E_skjuk+B_sj->single head self Attention"
-
-
-
+    def get_attention_parameters(self):
+        return dict(self.attention.named_parameters())
 
 class PolynomialFeatureMap(nn.Module):
     """
@@ -493,6 +475,31 @@ class QuadraticFeatureMap(nn.Module):
         return torch.cat([x, x**2], dim=-1)     # (N, 2) — no constant column
     formula="x->[x,x**2]"
 
+class PolynomialFeatureMap10(nn.Module):
+    """
+    Fixed (non-trainable) degree-10 polynomial feature map.
+
+    Input:
+        x: (..., input_dim)
+
+    Output:
+        (..., 10 * input_dim)
+
+    Maps each coordinate independently:
+        x -> [x, x^2, ..., x^10]
+
+    No trainable parameters.
+    """
+    def __init__(self, input_dim: int) -> None:
+        super().__init__()
+        self.input_dim = input_dim
+        self.output_dim = 10 * input_dim
+    def get_parameter_count(self):
+        return 0
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.cat([x ** k for k in range(1, 11)], dim=-1)
+    formula="x->[x,...,x**10]"
 
 
 

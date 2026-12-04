@@ -36,7 +36,7 @@ import torch
 import torch.nn as nn
 import matplotlib.pyplot as plt
 import time
-from relu_network import OneHiddenLayerReLUNet, LinearFeatureAttention
+from relu_network import OneHiddenLayerReLUNet, LinearFeatureAttention, PolynomialFeatureMap10
 from helper import _jsonify_param,stacked_jacobian_rank_float64,pattern_stats_float64,init_weight_,init_bias,init_rho_,load_dataset
 
 
@@ -54,7 +54,7 @@ def train_network(
     n_samples: int = 200,
     x_range: Tuple[float, float] = (-3.0, 3.0),
     noise_std: float = 0.0,
-    init_scale:float=0.0,
+    init_scale:float=1.0,
     init_scheme: str='uniform_bias',
     lr: float = 1e-2,
     epochs: int = 2000,
@@ -67,7 +67,7 @@ def train_network(
     dataset_path:str='Not Given',
     optimizer_choice: str='Adam',
     out_root: str = "reg_experiments_attention_SGD",
-    rho: LinearFeatureAttention = None,
+    rho_class_type: str = 'attention',
     grad_tol: float = 1.5e-5,
 ):
     """
@@ -145,13 +145,14 @@ def train_network(
         rho_type   = 'xavier_uniform'  # same names as init_type; xavier_uniform = PyTorch's MHA default #to xavier_normal?
         E_dist     = 'normal'     # normal | uniform
         B_dist     ='zeros'       #normal | uniform
-    print("seq_len:", repr(seq_len), type(seq_len))
-    print("embed_dim:", repr(embed_dim), type(embed_dim))
-    print("init_scale:", repr(init_scale), type(init_scale))
-    print("torch version:", torch.__version__)
-    rho = LinearFeatureAttention(seq_len, embed_dim, init_scale).to(device, dtype=torch.float32)
-    init_rho_(rho, rho_type, E_dist, B_dist, init_scale) #to finish in helper
-
+    print(rho_class_type)
+    if rho_class_type=="attention":
+        rho = LinearFeatureAttention(seq_len, embed_dim, init_scale).to(device, dtype=torch.float32)
+        init_rho_(rho, rho_type, E_dist, B_dist, init_scale) #to finish in helper
+    elif rho_class_type=="poly_deg_10":
+        rho=PolynomialFeatureMap10(input_dim)
+    else:
+        raise ValueError(f"unknow rho type")
     feature_dim = rho.output_dim if rho is not None else input_dim
     feature_parameter_count = rho.get_parameter_count()
 
@@ -388,7 +389,7 @@ def train_network(
         y_learned = y_learned.cpu()
         ax2.set_ylim(y_true.min().item() - 1, y_true.max().item() + 1)
         ax2.plot(x_plot.squeeze(), y_true.squeeze(),
-                  label="Target function", color="black", linewidth=2)
+                  label="Target function", color="grey", linewidth=3,alpha=0.8)
         ax2.plot(x_plot.squeeze(), y_initial.squeeze(),
                   label="Initial network", color="lightskyblue", linewidth=2, alpha=0.8)
         ax2.plot(x_plot.squeeze(), y_learned.squeeze(),
@@ -487,9 +488,12 @@ if __name__ == "__main__":
     parser.add_argument("--dataset_dir", default="generated_datasets/datasets")
     parser.add_argument("--dataset", default=None, help="explicit dataset path (default: <dataset-dir>/score_<score>.pt)")
     parser.add_argument("--init_scale",type=float,default=1.0,help="initialisation scale")
+    parser.add_argument("--lr",type=float,default=1e-3,help="starting learning rate")
     parser.add_argument("--init_scheme",default='uniform_bias',choices=['uniform_bias','uniform_normal','uniform_zero','normal_zero'],help="initialisation scheme") 
     #parser.add_argument("--bias_scale",default=1.0,help= "initialisation scale for bias")
     parser.add_argument("--optimizer_choice",default='Adam',choices=['Adam','SGD'],help="optimizer_choice")
+    parser.add_argument("--rho_type",type=str,default='attention',choices=['attention','poly_deg_10'],help='choice of the feature transformation')
+    parser.add_argument("--grad_tol",type=float,default=1.5e-5,help="when normalized grad reaches this, training stops.")
     parser.add_argument("--out_dir",default="reg_experiments_attention_new")
     args = parser.parse_args()
 
@@ -498,7 +502,6 @@ if __name__ == "__main__":
 
     dataset_path = Path(args.dataset) if args.dataset else Path(args.dataset_dir) / f"score_{score:.2f}.pt"
     datas, hyperparams = load_dataset(dataset_path)
-
     seed = secrets.randbelow(2**31)        # init seed: new every run, saved in config.json
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     net, initial_net, out_dir = train_network(
@@ -514,7 +517,7 @@ if __name__ == "__main__":
         noise_std=0.0,
         init_scale=args.init_scale,
         init_scheme=args.init_scheme,
-        lr=1e-3,
+        lr=args.lr,
         batch_size=32,
         timestamp=timestamp,
         epochs=args.epochs,
@@ -525,6 +528,7 @@ if __name__ == "__main__":
         optimizer_choice=args.optimizer_choice,
         out_root=args.out_dir,
         score=score,
-        rho=LinearFeatureAttention,
+        rho_class_type=args.rho_type,
+        grad_tol=args.grad_tol
     )
     print(f"done: hidden={args.hidden_dim} epochs={args.epochs} seed={seed} dataset={dataset_path.name} -> {out_dir}")
