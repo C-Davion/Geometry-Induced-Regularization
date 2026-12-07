@@ -438,7 +438,7 @@ def compute_upper(output_dim, seq_len, embed_dim, pattern_count,pattern_rank, nf
 # ── Use to plot the singualr values of the jacobian and partial jacobian in log_scale ────────────────────────────
 
 
-def rank_spectra(J, layout, rho_prefix="rho.", window=8, same_rtol=1e-10, keep=100,
+def rank_spectra(J, layout, rho_prefix="rho.", window=8, same_rtol=1e-10, keep=None,
                  save=None, show=True,title=None):
     if J is None:
         raise ValueError("J is None: call jacobian(...) without return_jacobian=False.")
@@ -555,13 +555,17 @@ def rank_spectra(J, layout, rho_prefix="rho.", window=8, same_rtol=1e-10, keep=1
  
     # ---- plot ---------------------------------------------------------------------------
     colors = {"full": "tab:blue", "rho": "tab:orange", "rest": "tab:green"}
-    fig, axes = plt.subplots(1, 2, figsize=(14, 6))
-    for ax, zoom in zip(axes, (False, True)):
+    fig, ax = plt.subplots(1, 1, figsize=(14, 6))
+    labels={'full': rf"$J$",
+                            'rho': rf"$J_{{\theta^f}}$",
+                            'rest': rf"$J_{{rest}}$"} 
+    for _, _ in zip([1], (False,)):
+        zoom=False
         for k, s in sv.items():
             idx = np.arange(len(s))
             sl = slice(lo, hi) if zoom else slice(None)
-            ax.semilogy(idx[sl], s[sl], ".-" if zoom else "-", color=colors[k], lw=1,
-                        label=f"{k} original (own-cutoff rank {rank_own[k]})")
+            ax.semilogy(idx[sl], s[sl], ".-" if zoom else "-", color=colors[k], lw=1,)
+                        #label=f"Singular values of {labels[k]} (own-cutoff rank {rank_own[k]})")
             if keep is not None:
                 sk = np.where(sv_keep[k] > 0, sv_keep[k], floor)
                 #ax.semilogy(idx[sl], sk[sl], ":", color=colors[k], lw=2.5, alpha=0.9,
@@ -569,15 +573,16 @@ def rank_spectra(J, layout, rho_prefix="rho.", window=8, same_rtol=1e-10, keep=1
                 ax.semilogy(idx[sl], sv_rebuilt[k][sl], "--", color=colors[k], lw=1.4,
                             marker="x", ms=3.5,
                             label=f"{k} rebuilt from truncated SVD, re-decomposed")
-            ax.axhline(cutoff_own[k], color=colors[k], ls="-.", lw=0.8, alpha=0.5)
+            #ax.axhline(cutoff_own[k], color=colors[k], ls="-.", lw=0.8, alpha=0.5)
             if same_rtol:
-                ax.axhline(cutoff_same_rtol[k], color=colors[k], ls=(0, (3, 1, 1, 1, 1, 1)), lw=0.8, alpha=0.5)
+                ax.axhline(cutoff_same_rtol[k], color=colors[k], ls=(0, (3, 1, 1, 1, 1, 1)), lw=0.8, alpha=0.5,label="same rtol cutoff")
+        ax.axhline(cutoff_own['full'], color=colors['full'], ls="-.", lw=0.8, alpha=0.5,) #label="chosen cutoff")
         if keep is not None:
             ax.axvline(keep - 0.5, color="k", ls=":", lw=1, label=f"keep = {keep}")
         ax.set_xlabel("index k"); ax.set_ylabel(r"$\sigma_k$")
         ax.set_title("zoom around the ranks" if zoom else "full spectrum")
         ax.grid(alpha=0.3, which="both")
-    #axes[0].legend(fontsize=6.5, loc="upper right")
+    ax.legend(fontsize=6.5, loc="upper right")
     line1 = "solid: original"
     if keep is not None:
         line1 += "; dotted thick: truncated (exact zeros); dashed with x: rebuilt matrix, SVD recomputed"
