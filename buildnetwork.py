@@ -28,13 +28,23 @@ DTYPE = torch.float32
 # ============================================================
 # Helper class to draw in the plot legend
 # ============================================================
+class MulticolorLine:
+    def __init__(self, colors, label="network output"):
+        self.colors = colors
+        self.label = label
+
+    def get_label(self):
+        return self.label
+
+
+
 class MulticolorLineHandler(HandlerBase):
     def create_artists(
         self, legend, orig_handle,
         xdescent, ydescent, width, height,
         fontsize, trans
     ):
-        colors = orig_handle["colors"]
+        colors = orig_handle.colors
 
         artists = []
         n = len(colors)
@@ -249,18 +259,32 @@ def plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH, out_dir=None,
     # Network output, one color per contiguous activation-pattern segment.
     change_points = np.where(np.diff(pattern_ids) != 0)[0] + 1
     bounds = [0] + change_points.tolist() + [len(x_np)]
+    segment_color=[]
     for i in range(len(bounds) - 1):
         s, e = bounds[i], min(bounds[i + 1] + 1, len(x_np))  # +1 overlap so segments connect
         pid = pattern_ids[s]
-        ax.plot(x_np[s:e], y_pred[s:e], color=cmap(pid % cmap.N),
+        color=cmap(pid % cmap.N)
+        segment_color.append(color)
+        ax.plot(x_np[s:e], y_pred[s:e], color=color,
                 linewidth=2.2, zorder=3)
- 
-    legend_title = f"# perceived patterns: {n_patterns}"
+    multicolor_handle=MulticolorLine(segment_color)
+    legend_title = f"#  patterns perceived by the plotting set :  {n_patterns}"
     if jac_rank is not None:
         legend_title += rf" | $\mathrm{{rank}}(\mathbf{{D}}f(\theta,X))$: {jac_rank}"
-    ax.legend(title=legend_title, fontsize=8, loc="best")
+    handles = [Line2D([], [], color="lightgray", linewidth=6,label="target function"),multicolor_handle,]
+
+    if scatter_training:
+        handles.insert(1,Line2D([], [], color="black", marker="o", linestyle="None", markersize=4, label="training samples"))
+
+    ax.legend(
+        handles=handles,
+        handler_map={MulticolorLine: MulticolorLineHandler()},
+        title=legend_title,
+        fontsize=8,
+        loc="best"
+    )
     ax.set_xlabel("x")
-    ax.set_ylabel("y")
+    ax.set_ylabel(r"$f({{\theta}},x)$")
     ax.set_title(rf"Network output for $n_1$={config['hidden_dim']}")
  
     if owns_fig:
@@ -276,6 +300,17 @@ def plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH, out_dir=None,
     return fig, ax
 
 if __name__=="__main__":
-    run_dir=Path('reg_experiments_attention_init_new')/ 'run_47.77_h10_1202_74'  #Warning, percevied pattern is the pattern perceived from x_plot, therefore may be 
-    fig,ax=plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH)  #slighly different the percevied pattern from X_train
+    import argparse
+    parser=argparse.ArgumentParser(description="Plot the network prediction for base_dir/run_folder with num_plot points. The number of pattern displayed is the perceived one")
+
+    parser.add_argument('--base_dir',type=str,required=True,help="base dir to find run folder")
+
+    parser.add_argument('--run_folder',type=str,required=True,help="run folder name")
+
+    parser.add_argument('--num_plot',type=int,default=500,help="number of point to plot the prediction")
+
+    args=parser.parse_args()
+    #TODO add functionality that gets the jac_rank from the csv?
+    run_dir=Path(args.base_dir)/ args.run_folder  #Warning, percevied pattern is the pattern perceived from x_plot, therefore may be 
+    fig,ax=plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH,n_plot_points=args.num_plot)  #slighly different the percevied pattern from X_train
     plt.show()
