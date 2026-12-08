@@ -188,34 +188,84 @@ def plot_rank_histograms(
     handles = []
     labels={'hidden_dim':(r"$n_1=$",1),
             'scale':(r"scale=",3)}
+    bottom_crit = np.zeros(len(edges) - 1)
+    bottom_init = np.zeros(len(edges) - 1)
 
     for (filt, sub), color, a_crit, a_init in zip(
         groups, colors, crit, init
     ):
-        
         string,index=labels[label]
         # Critical point: filled histogram
         if len(a_crit):
-            a_crit=a_crit[:50] if len(a_crit)>=50 else a_crit
+            a_crit=a_crit[:50] 
+            crit_counts, _ = np.histogram(a_crit, bins=edges)
             ax.hist(
                 a_crit,
                 bins=edges,
                 color=color,
                 alpha=0.5,
-            )   
-
+                bottom=bottom_crit,
+            )
+            bottom_crit+=crit_counts
+        # plt.show(block=False)
+        # plt.pause(1)   
         # Initialisation: dashed outline
         if len(a_init):
-            a_init=a_init[:50] if len(a_init)>=50 else a_init
-            ax.hist(
-                a_init,
-                bins=edges,
-                histtype="step",
-                color=color,
-                linestyle="--",
-                linewidth=1.8,
-            )
+            a_init = a_init[:50]
 
+            init_counts, _ = np.histogram(a_init, bins=edges)
+            upper = bottom_init + init_counts
+
+            # Upper horizontal segments
+            for i, count in enumerate(init_counts):
+                if count > 0:
+                    ax.plot(
+                        [edges[i], edges[i+1]],
+                        [upper[i], upper[i]],
+                        color=color,
+                        linestyle="--",
+                        linewidth=1.8,
+                    )
+
+            # Internal vertical transitions
+            for i in range(len(init_counts) - 1):
+                if init_counts[i] > 0 or init_counts[i+1] > 0:
+                    if upper[i] != upper[i+1]:
+                        ax.plot(
+                            [edges[i+1], edges[i+1]],
+                            [upper[i], upper[i+1]],
+                            color=color,
+                            linestyle="--",
+                            linewidth=1.8,
+                        )
+
+            # Leftmost vertical boundary
+            if init_counts[0] > 0:
+                ax.plot(
+                    [edges[0], edges[0]],
+                    [bottom_init[0], upper[0]],
+                    color=color,
+                    linestyle="--",
+                    linewidth=1.8,
+                )
+
+            # Rightmost vertical boundary
+            if init_counts[-1] > 0:
+                ax.plot(
+                    [edges[-1], edges[-1]],
+                    [bottom_init[-1], upper[-1]],
+                    color=color,
+                    linestyle="--",
+                    linewidth=1.8,
+                )
+
+            # Update cumulative stack
+            bottom_init += init_counts
+
+      
+        # plt.show(block=False)
+        # plt.pause(1)
+        
         handles.append(
             Patch(
                 facecolor=color,
@@ -304,7 +354,7 @@ def parse_args():
 
 def main():
     args = parse_args()
-    rank_method=(args.input.split('__')[-1]).split('.')[0] if args.rank_method is None else args.rank_method
+    rank_method=(args.input.split[0]('__')[-1]).split('.')[0] if args.rank_method is None else args.rank_method
     filters = []
     for f in args.filters:
         random_sampling, n1, init_scheme, init_scale = f.split(",")
@@ -326,6 +376,29 @@ def main():
         label=args.label
     )
 
+def main2():
+    input=["histo_common_tol__float64.csv"]
+    filterssss=["False,10,uniform_bias,1.0","False,140,uniform_bias,1.0",]
+    filters=[]
+    for f in filterssss:
+        random_sampling, n1, init_scheme, init_scale = f.split(",")
+        filters.append((
+            random_sampling.lower() == "true",
+            int(n1),
+            init_scheme,
+            float(init_scale),
+        ))
+
+    df = pd.concat([_read_df(file) for file in input],ignore_index=True)
+
+    fig, ax, groups = plot_rank_histograms(
+        df,
+        'rank_full',
+        filters=filters,
+        rank_method='float64',
+        output=None,
+        label='hidden_dim'
+    )
 
 if __name__ == "__main__":
-    main()
+    main2()
