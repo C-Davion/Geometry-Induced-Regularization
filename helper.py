@@ -3,7 +3,7 @@ Some function used to diagnosis the training or to compute the local dimension w
 put them here to not clog the train file.
 '''
 import json
-from copy import deepcopy
+import copy
 #from pathlib import Path
 #import glob
 from typing import Callable, Optional, Tuple
@@ -16,7 +16,6 @@ import matplotlib.pyplot as plt
 from relu_network import OneHiddenLayerReLUNet, LinearFeatureAttention
 import numpy as np
 import math
-#import copy
 from contextlib import contextmanager
 #torch.set_default_dtype(torch.float64)
 def _jsonify_param(value):
@@ -620,7 +619,9 @@ def build_rho_from_checkpoint(weights_path, seq_len=8,embed_dim=16, dtype=torch.
     The module is then converted with .to(dtype): copying float64 values into the float32
     parameters of a freshly built module (as _build_target_rho does) would leave it in float32.
     """
+    RHO_PREFIX='rho'
     state_dict = torch.load(weights_path, map_location="cpu", weights_only=True)
+    rho_sd = {k[len(RHO_PREFIX)+1:]: v for k, v in state_dict.items() if k.startswith(RHO_PREFIX)} #+1 because of the .
     rho = LinearFeatureAttention(seq_len=seq_len, embed_dim=embed_dim)
     rho.load_state_dict(rho_sd)
     return rho.to(device=device, dtype=dtype).eval()
@@ -636,15 +637,14 @@ def rho_jacobian(rho, X, dtype=torch.float64, device="cpu", chunk_size=512):
     chunk_size is passed to jacrev (the Jacobian has N*seq_len*embed_dim rows: chunking keeps the
     memory bounded; None = no chunking).
     """
-    with _default_dtype(dtype):
-        model = copy.deepcopy(rho).to(device=device, dtype=dtype)
-        Xc = X.to(device=device, dtype=dtype)
-        params = dict(model.named_parameters())
+    model = copy.deepcopy(rho).to(device=device, dtype=dtype)
+    Xc = X.to(device=device, dtype=dtype)
+    params = dict(model.named_parameters())
 
-        def f(p: dict) -> torch.Tensor:
-            return functional_call(model, p, Xc).flatten()               # (N * seq_len * embed_dim,)
+    def f(p: dict) -> torch.Tensor:
+        return functional_call(model, p, Xc).flatten()               # (N * seq_len * embed_dim,)
 
-        jac = jacrev(f, chunk_size=chunk_size)(params)
+    jac = jacrev(f, chunk_size=chunk_size)(params)
 
     names = list(params)
     blocks = {n: jac[n].flatten(start_dim=1).detach().cpu().numpy() for n in names}

@@ -471,6 +471,7 @@ def add_jacobian_ranks(df, folder_col="run_folder", base_dir_col='base_dir', wei
     prefix="" if not compute_initial else "init_"
     stable = _METHOD_SPECS[rank_method][2]
     rtol=_METHOD_SPECS[rank_method][1]
+    dtype=_METHOD_SPECS[rank_method][0]
     if compute_initial:
         assert weights_col=="init_weight_path", "Mismatched between compute_initial and weight_col. This will compute the ranks at critical point but will be saved as init_."
 
@@ -486,7 +487,7 @@ def add_jacobian_ranks(df, folder_col="run_folder", base_dir_col='base_dir', wei
             pattern_rank,n_distinct=pattern_stats(net,X_train)
             if not diagnostic:
                 res=jacobian(net,X_train,rank_method=rank_method,device=device,return_jacobian=False,eval_mode=True,common_tol=True)["ranks"]
-                rank_rho=rho_jacobian_rank(row[weights_col],X=X_train,seq_len=config.get(seq_len,8),embed_dim=config.get(embed_dim,16))['rank']
+                rank_rho=rho_jacobian_rank(row[weights_col],X=X_train,seq_len=config.get('seq_len' ,8),embed_dim=config.get('embed_dim',16),dtype=dtype)['rank']
                 res.update(rank_rho=rank_rho,num_distinct_pat=n_distinct,pattern_rank=pattern_rank,n_train=int(X_train.shape[0]), rank_error=None)
                 print('is computing initial', compute_initial,res)
             else: #for diagnostic the thresolds, so we also output the jacobian
