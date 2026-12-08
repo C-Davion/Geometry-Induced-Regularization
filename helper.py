@@ -13,7 +13,7 @@ import torch.nn as nn
 from torch.func import functional_call, jacrev
 import matplotlib.pyplot as plt
 #import time
-from relu_network import OneHiddenLayerReLUNet
+from relu_network import OneHiddenLayerReLUNet, LinearFeatureAttention
 import numpy as np
 import math
 #import copy
@@ -602,3 +602,135 @@ def rank_spectra(J, layout, rho_prefix="rho.", window=8, same_rtol=1e-10, keep=N
     if keep is not None:
         out.update(keep_err=keep_err, rebuild_stats=rebuild_stats, sv=sv, sv_rebuilt=sv_rebuilt)
     return out
+
+
+# ============================================================
+# 1. Rank of the Jacobian of theta -> rho_theta(X)
+# ============================================================
+
+def build_rho_from_checkpoint(weights_path, seq_len=8,embed_dim=16, dtype=torch.float64, device="cpu"):
+    """
+    Rebuild rho from the "rho.*" entries of a model_weights.pt state dict.
+
+    Same job as _build_target_rho, whose input is a dict from a config
+    ({"Embed", "Bias", "attention"}), but here the source is a state dict, so the weights are
+    loaded with load_state_dict (prefix "rho." stripped) instead of being copied one by one.
+    seq_len / embed_dim come from rho.E's shape.
+
+    The module is then converted with .to(dtype): copying float64 values into the float32
+    parameters of a freshly built module (as _build_target_rho does) would leave it in float32.
+    """
+    state_dict = torch.load(weights_path, map_location="cpu", weights_only=True)
+    rho = LinearFeatureAttention(seq_len=seq_len, embed_dim=embed_dim)
+    rho.load_state_dict(rho_sd)
+    return rho.to(device=device, dtype=dtype).eval()
+
+
+
+def rho_jacobian(rho, X, dtype=torch.float64, device="cpu", chunk_size=512):
+    """
+    Jacobian of theta^f -> rho_theta(X).flatten() (all parameters of rho), on a deep copy of rho.
+
+    Returns (blocks, shapes): blocks[name] is a numpy array (N * seq_len * embed_dim, numel(name)),
+    in the order of rho.named_parameters(); shapes[name] is the parameter's shape.
+    chunk_size is passed to jacrev (the Jacobian has N*seq_len*embed_dim rows: chunking keeps the
+    memory bounded; None = no chunking).
+    """
+    with _default_dtype(dtype):
+        model = copy.deepcopy(rho).to(device=device, dtype=dtype)
+        Xc = X.to(device=device, dtype=dtype)
+        params = dict(model.named_parameters())
+
+        def f(p: dict) -> torch.Tensor:
+            return functional_call(model, p, Xc).flatten()               # (N * seq_len * embed_dim,)
+
+        jac = jacrev(f, chunk_size=chunk_size)(params)
+
+    names = list(params)
+    blocks = {n: jac[n].flatten(start_dim=1).detach().cpu().numpy() for n in names}
+    shapes = {n: tuple(params[n].shape) for n in names}
+    return blocks, shapes
+
+
+def summarize_rank(J, rtol=None):
+    """
+    Numerical rank of J: number of singular values s > rtol * s_max, default rtol = max(m, n) * eps(dtype)
+    (same as torch / numpy). Returns a dict (rank, singular_values, rtol, tol, stable_rank).
+    """
+    s = np.linalg.svd(J, compute_uv=False)
+    if s.size == 0 or s[0] == 0:
+        return {"rank": 0, "singular_values": s, "rtol": rtol, "tol": 0.0, "stable_rank": 0.0}
+    rel = max(J.shape) * np.finfo(s.dtype).eps if rtol is None else rtol
+    tol = rel * s[0]
+    return {"rank": int((s > tol).sum()), "singular_values": s, "rtol": rel, "tol": tol,
+            "stable_rank": float((s ** 2).sum() / s[0] ** 2)}
+
+
+def _print_rank_report(res, shape):
+    s, r = res["singular_values"], res["rank"]
+    print(f"\nRank: {r}   (matrix {shape[0]} x {shape[1]}, maximum possible {min(shape)})")
+    if s.size == 0 or s[0] == 0:
+        print("  the Jacobian is identically zero")
+        return
+    print(f"  tolerance: {res['rtol']:.3e} x sigma_max = {res['tol']:.3e}   "
+          f"(singular values <= tolerance count as zero)")
+    print(f"  stable rank ||J||_F^2 / ||J||_2^2 = {res['stable_rank']:.3f}")
+
+    def show(label, lo, hi):
+        lo, hi = max(lo, 0), min(hi, len(s))
+        if lo < hi:
+            print(f"  {label:<20}" + "  ".join(f"s{i + 1}={s[i]:.3e}" for i in range(lo, hi)))
+
+    show("largest:", 0, 3)
+    if 0 < r < len(s):
+        show("around the cutoff:", r - 2, r + 2)
+        print(f"  gap s{r}/s{r + 1} = {s[r - 1] / s[r]:.3e}   (a gap of several orders of magnitude means a well-defined rank)")
+    show("smallest:", len(s) - 3, len(s))
+
+
+def rho_jacobian_rank(weights_path, dataset_path=None, X=None, seq_len=8,embed_dim=16, dtype=torch.float64, device="cpu",
+                      rtol=None, max_points=None, chunk_size=512, verbose=True):
+    """
+    Rank of the Jacobian of theta^f -> rho_theta(X) for the rho stored in `weights_path`
+    (full path to model_weights.pt).
+
+    rho_theta(x) depends on the input, so the inputs are needed: X (tensor, (N, 1)) or dataset_path
+    (training inputs, as in cusp.py). max_points keeps N evenly spaced points only (cheaper).
+
+    Returns a dict: names, shapes, J (numpy, rows ordered (point, token, dim)), blocks, rank, block_ranks,
+    singular_values, rtol, tol, stable_rank.
+    """
+    if X is None:
+        if dataset_path is None:
+            raise ValueError("Pass dataset_path or X.")
+        X = load_X(dataset_path)
+    if max_points is not None and max_points < len(X):
+        idx = torch.as_tensor(np.linspace(0, len(X) - 1, max_points).astype(int))
+        X = X[idx]
+
+    rho = build_rho_from_checkpoint(weights_path,seq_len=seq_len,embed_dim=embed_dim, dtype=dtype, device=device)
+    blocks, shapes = rho_jacobian(rho, X, dtype=dtype, device=device, chunk_size=chunk_size)
+    names = list(blocks)
+    J = np.concatenate([blocks[n] for n in names], axis=1)
+
+    total = summarize_rank(J, rtol=rtol)
+    block_ranks = {n: summarize_rank(blocks[n], rtol=rtol)["rank"] for n in names}
+
+    if verbose:
+        print(f"\nJacobian of theta^f -> rho_theta(X) for {weights_path}")
+        print(f"  {len(X)} points x {rho.output_dim} features = {J.shape[0]} rows;  "
+              f"{J.shape[1]} parameters;  {str(dtype).replace('torch.', '')}")
+        for n in names:
+            print(f"  {n:<34}shape {str(shapes[n]):<14}{blocks[n].shape[1]:>6} columns   block rank {block_ranks[n]}")
+        _print_rank_report(total, J.shape)
+        b = blocks.get("attention.in_proj_bias")
+        if b is not None:
+            d = rho.embed_dim
+            k_part, rest = np.abs(b[:, d:2 * d]).max(), np.abs(b).max()
+            print(f"\nK-bias columns (in_proj_bias[{d}:{2 * d}]): max |J| = {k_part:.2e} "
+                  f"(largest entry of the in_proj_bias block: {rest:.2e}); "
+                  "the attention scores are invariant to a shift of K, so this block should be ~0.")
+
+    return {"names": names, "shapes": shapes, "J": J, "blocks": blocks, "rank": total["rank"],
+            "block_ranks": block_ranks, "singular_values": total["singular_values"],
+            "rtol": total["rtol"], "tol": total["tol"], "stable_rank": total["stable_rank"]}

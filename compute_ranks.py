@@ -56,7 +56,7 @@ import pandas as pd
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 from buildnetwork import build_network, load_run_config, DEFAULT_DATASET_PATH
-from helper import pattern_stats, rank_spectra
+from helper import pattern_stats, rank_spectra,rho_jacobian_rank
 RHO_PREFIX = "rho."      # named_parameters(): "rho.E", "rho.B", "rho.attention.*"
 
 _METHOD_SPECS = {
@@ -283,7 +283,7 @@ def ranks_from_matrix(M, layout, rho_prefix=RHO_PREFIX, rtol=None, stable=False,
     if common_tol and not stable:
         s_full = svals["full"]
         abs_tol = t_of(M.shape, s_full.dtype) * (s_full[0] if s_full.size else 0.0)
-    ranks = {"rank_full": rank_of("full", abs_tol), "rank_rho": rank_of("rho", abs_tol),
+    ranks = {"rank_full": rank_of("full", abs_tol), "rank_att": rank_of("rho", abs_tol),
              "rank_rest": rank_of("rest", abs_tol)}
     return ranks, svals
  
@@ -486,7 +486,8 @@ def add_jacobian_ranks(df, folder_col="run_folder", base_dir_col='base_dir', wei
             pattern_rank,n_distinct=pattern_stats(net,X_train)
             if not diagnostic:
                 res=jacobian(net,X_train,rank_method=rank_method,device=device,return_jacobian=False,eval_mode=True,common_tol=True)["ranks"]
-                res.update(num_distinct_pat=n_distinct,pattern_rank=pattern_rank,n_train=int(X_train.shape[0]), rank_error=None)
+                rank_rho=rho_jacobian_rank(row[weights_col],X=X_train,seq_len=config.get(seq_len,8),embed_dim=config.get(embed_dim,16))['rank']
+                res.update(rank_rho=rank_rho,num_distinct_pat=n_distinct,pattern_rank=pattern_rank,n_train=int(X_train.shape[0]), rank_error=None)
                 print('is computing initial', compute_initial,res)
             else: #for diagnostic the thresolds, so we also output the jacobian
                 res=jacobian(net,X_train,rank_method=rank_method,device=device,return_jacobian=True,eval_mode=True,common_tol=True) #need common cutoff
@@ -496,7 +497,7 @@ def add_jacobian_ranks(df, folder_col="run_folder", base_dir_col='base_dir', wei
                 print('is computing initial', compute_initial,res)
         except Exception as e:                                   # keep going on a bad row
             print(f"[{k}/{n_rows}] {run_dir.name}: FAILED ({type(e).__name__}: {e})")
-            res = {"rank_full": None, "rank_rho": None, "rank_rest": None, "num_distinct_pat": None, "pattern_rank": None,
+            res = {"rank_full": None, "rank_att": None, "rank_rest": None, "rank_rho": None, "num_distinct_pat": None, "pattern_rank": None,
                    "n_train": None, "rank_error": f"{type(e).__name__}: {e}"}
         results.append(res)
 
