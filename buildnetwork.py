@@ -15,7 +15,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.cm as cm
 
-from relu_network import OneHiddenLayerReLUNet, LinearFeatureAttention
+from relu_network import OneHiddenLayerReLUNet, LinearFeatureAttention,PolynomialFeatureMap10
 from target_fn_attention import make_target_fn_attention
 from data_generation import load_dataset
 from matplotlib.legend_handler import HandlerBase
@@ -68,7 +68,7 @@ class MulticolorLineHandler(HandlerBase):
 # Build the trained network from model_weights.pt
 # ============================================================
 
-def build_network(weights_path, device=DEVICE):
+def build_network(weights_path, rho_type,input_dim=1, device=DEVICE,):
     """
     Load model_weights.pt and reconstruct the OneHiddenLayerReLUNet that was
     trained, with rho = relu_network.LinearFeatureAttention.
@@ -91,20 +91,37 @@ def build_network(weights_path, device=DEVICE):
    
 
     feature_dim = W1.shape[1]
-    seq_len, embed_dim = state_dict["rho.E"].shape
+    if rho_type == "x->z=[x,x,x,x,...]>H_i=z_iE_i+b_i->single head self Attention":
 
-    if seq_len * embed_dim != feature_dim:
-        raise ValueError(
-            f"rho.E shape ({seq_len}, {embed_dim}) doesn't match "
-            f"W1's feature_dim ({feature_dim})"
+        if "rho.E" not in state_dict:
+            raise KeyError("Missing 'rho.E' in state_dict")
+
+        seq_len, embed_dim = state_dict["rho.E"].shape
+
+        if seq_len * embed_dim != feature_dim:
+            raise ValueError(
+                f"rho.E shape ({seq_len}, {embed_dim}) doesn't match "
+                f"W1's feature_dim ({feature_dim})"
+            )
+
+        rho = LinearFeatureAttention(
+            seq_len=seq_len,
+            embed_dim=embed_dim
         )
 
-    rho = LinearFeatureAttention(seq_len=seq_len, embed_dim=embed_dim).to(
-        device, dtype=DTYPE
-    )
-    model = OneHiddenLayerReLUNet(W1, b1, W2, b2, rho=rho).to(
-        device, dtype=DTYPE
-    )
+    elif rho_type == "x->[x,...,x**10]":
+
+        rho = PolynomialFeatureMap10(input_dim=input_dim)
+
+    else:
+        raise ValueError(f"Unknown rho_type: {rho_type}")
+
+    rho = rho.to(device=device, dtype=DTYPE)
+
+    model = OneHiddenLayerReLUNet(
+        W1, b1, W2, b2, rho=rho
+    ).to(device=device, dtype=DTYPE)
+    
 
     # W1/b1/W2/b2 are already set from the constructor call above; this
     # load_state_dict also fills in rho's own weights (E, B, attention.*).
@@ -213,7 +230,7 @@ def plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH, out_dir=None,
     x_range = tuple(config["x_range"])
     (X_train,Y_train,_,_),_=load_dataset(dataset_path=dataset_path)
  
-    model = build_network(run_dir / "model_weights.pt", device=device)
+    model = build_network(run_dir / "model_weights.pt", rho_type=config.get("rho_formula"),input_dim=config.get("input_dim"), device=device)
  
     x_plot = torch.linspace(x_range[0], x_range[1], n_plot_points,
                              device=device, dtype=DTYPE).reshape(-1, 1)
