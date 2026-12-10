@@ -36,8 +36,8 @@ import matplotlib.pyplot as plt
 from torch.func import functional_call, jacrev
 
 from relu_network import LinearFeatureAttention      # adjust: the R -> R feature map
-from helper import load_dataset                      # adjust: wherever your load_dataset lives
-
+from helper import load_dataset ,build_rho_from_checkpoint                     # adjust: wherever your load_dataset lives
+from buildnetwork import DEFAULT_DATASET_PATH
 RHO_PREFIX = "rho."
 
 
@@ -65,142 +65,6 @@ def load_X(dataset_path):
     return X.reshape(len(X), -1)
 
 
-def build_rho_from_checkpoint(weights_path, dtype=torch.float64, device="cpu"):
-    """
-    Rebuild rho from the "rho.*" entries of a model_weights.pt state dict.
-
-    Same job as _build_target_rho, whose input is a dict from a config
-    ({"Embed", "Bias", "attention"}), but here the source is a state dict, so the weights are
-    loaded with load_state_dict (prefix "rho." stripped) instead of being copied one by one.
-    seq_len / embed_dim come from rho.E's shape.
-
-    The module is then converted with .to(dtype): copying float64 values into the float32
-    parameters of a freshly built module (as _build_target_rho does) would leave it in float32.
-    """
-    state_dict = torch.load(weights_path, map_location="cpu", weights_only=True)
-    rho_sd = {k[len(RHO_PREFIX):]: v for k, v in state_dict.items() if k.startswith(RHO_PREFIX)}
-    if "E" not in rho_sd:
-        raise ValueError(f"No '{RHO_PREFIX}E' in {weights_path}; keys found: {sorted(state_dict)}")
-    E_shape = tuple(rho_sd["E"].shape)
-    if len(E_shape) != 2:
-        raise ValueError(f"rho.E has shape {E_shape}; this script handles the R -> R map, E of shape (seq_len, embed_dim).")
-    seq_len, embed_dim = E_shape
-
-    rho = LinearFeatureAttention(seq_len=seq_len, embed_dim=embed_dim)
-    rho.load_state_dict(rho_sd)
-    return rho.to(device=device, dtype=dtype).eval()
-
-# ============================================================
-# 1. Rank of the Jacobian of theta -> rho_theta(X)
-# ============================================================
-
-def rho_jacobian(rho, X, dtype=torch.float64, device="cpu", chunk_size=512):
-    """
-    Jacobian of theta^f -> rho_theta(X).flatten() (all parameters of rho), on a deep copy of rho.
-
-    Returns (blocks, shapes): blocks[name] is a numpy array (N * seq_len * embed_dim, numel(name)),
-    in the order of rho.named_parameters(); shapes[name] is the parameter's shape.
-    chunk_size is passed to jacrev (the Jacobian has N*seq_len*embed_dim rows: chunking keeps the
-    memory bounded; None = no chunking).
-    """
-    with _default_dtype(dtype):
-        model = copy.deepcopy(rho).to(device=device, dtype=dtype)
-        Xc = X.to(device=device, dtype=dtype)
-        params = dict(model.named_parameters())
-
-        def f(p: dict) -> torch.Tensor:
-            return functional_call(model, p, Xc).flatten()               # (N * seq_len * embed_dim,)
-
-        jac = jacrev(f, chunk_size=chunk_size)(params)
-
-    names = list(params)
-    blocks = {n: jac[n].flatten(start_dim=1).detach().cpu().numpy() for n in names}
-    shapes = {n: tuple(params[n].shape) for n in names}
-    return blocks, shapes
-
-
-def summarize_rank(J, rtol=None):
-    """
-    Numerical rank of J: number of singular values s > rtol * s_max, default rtol = max(m, n) * eps(dtype)
-    (same as torch / numpy). Returns a dict (rank, singular_values, rtol, tol, stable_rank).
-    """
-    s = np.linalg.svd(J, compute_uv=False)
-    if s.size == 0 or s[0] == 0:
-        return {"rank": 0, "singular_values": s, "rtol": rtol, "tol": 0.0, "stable_rank": 0.0}
-    rel = max(J.shape) * np.finfo(s.dtype).eps if rtol is None else rtol
-    tol = rel * s[0]
-    return {"rank": int((s > tol).sum()), "singular_values": s, "rtol": rel, "tol": tol,
-            "stable_rank": float((s ** 2).sum() / s[0] ** 2)}
-
-
-def _print_rank_report(res, shape):
-    s, r = res["singular_values"], res["rank"]
-    print(f"\nRank: {r}   (matrix {shape[0]} x {shape[1]}, maximum possible {min(shape)})")
-    if s.size == 0 or s[0] == 0:
-        print("  the Jacobian is identically zero")
-        return
-    print(f"  tolerance: {res['rtol']:.3e} x sigma_max = {res['tol']:.3e}   "
-          f"(singular values <= tolerance count as zero)")
-    print(f"  stable rank ||J||_F^2 / ||J||_2^2 = {res['stable_rank']:.3f}")
-
-    def show(label, lo, hi):
-        lo, hi = max(lo, 0), min(hi, len(s))
-        if lo < hi:
-            print(f"  {label:<20}" + "  ".join(f"s{i + 1}={s[i]:.3e}" for i in range(lo, hi)))
-
-    show("largest:", 0, 3)
-    if 0 < r < len(s):
-        show("around the cutoff:", r - 2, r + 2)
-        print(f"  gap s{r}/s{r + 1} = {s[r - 1] / s[r]:.3e}   (a gap of several orders of magnitude means a well-defined rank)")
-    show("smallest:", len(s) - 3, len(s))
-
-
-def rho_jacobian_rank(weights_path, dataset_path=None, X=None, dtype=torch.float64, device="cpu",
-                      rtol=None, max_points=None, chunk_size=512, verbose=True):
-    """
-    Rank of the Jacobian of theta^f -> rho_theta(X) for the rho stored in `weights_path`
-    (full path to model_weights.pt).
-
-    rho_theta(x) depends on the input, so the inputs are needed: X (tensor, (N, 1)) or dataset_path
-    (training inputs, as in cusp.py). max_points keeps N evenly spaced points only (cheaper).
-
-    Returns a dict: names, shapes, J (numpy, rows ordered (point, token, dim)), blocks, rank, block_ranks,
-    singular_values, rtol, tol, stable_rank.
-    """
-    if X is None:
-        if dataset_path is None:
-            raise ValueError("Pass dataset_path or X.")
-        X = load_X(dataset_path)
-    if max_points is not None and max_points < len(X):
-        idx = torch.as_tensor(np.linspace(0, len(X) - 1, max_points).astype(int))
-        X = X[idx]
-
-    rho = build_rho_from_checkpoint(weights_path, dtype=dtype, device=device)
-    blocks, shapes = rho_jacobian(rho, X, dtype=dtype, device=device, chunk_size=chunk_size)
-    names = list(blocks)
-    J = np.concatenate([blocks[n] for n in names], axis=1)
-
-    total = summarize_rank(J, rtol=rtol)
-    block_ranks = {n: summarize_rank(blocks[n], rtol=rtol)["rank"] for n in names}
-
-    if verbose:
-        print(f"\nJacobian of theta^f -> rho_theta(X) for {weights_path}")
-        print(f"  {len(X)} points x {rho.output_dim} features = {J.shape[0]} rows;  "
-              f"{J.shape[1]} parameters;  {str(dtype).replace('torch.', '')}")
-        for n in names:
-            print(f"  {n:<34}shape {str(shapes[n]):<14}{blocks[n].shape[1]:>6} columns   block rank {block_ranks[n]}")
-        _print_rank_report(total, J.shape)
-        b = blocks.get("attention.in_proj_bias")
-        if b is not None:
-            d = rho.embed_dim
-            k_part, rest = np.abs(b[:, d:2 * d]).max(), np.abs(b).max()
-            print(f"\nK-bias columns (in_proj_bias[{d}:{2 * d}]): max |J| = {k_part:.2e} "
-                  f"(largest entry of the in_proj_bias block: {rest:.2e}); "
-                  "the attention scores are invariant to a shift of K, so this block should be ~0.")
-
-    return {"names": names, "shapes": shapes, "J": J, "blocks": blocks, "rank": total["rank"],
-            "block_ranks": block_ranks, "singular_values": total["singular_values"],
-            "rtol": total["rtol"], "tol": total["tol"], "stable_rank": total["stable_rank"]}
 
 # ============================================================
 # 2. Cusp-style curves for theta -> rho_theta(X)
@@ -299,7 +163,8 @@ def cusp_rho(weights_path, dataset_path=None, X=None, seed=0, sigma=1.0, n_dirs=
         X = load_X(dataset_path)
     if max_points is not None and max_points < len(X):
         X = X[torch.as_tensor(np.linspace(0, len(X) - 1, max_points).astype(int))]
-
+    weights_path=Path(weights_path)
+    run_folder=weights_path.parent.name
     rho = build_rho_from_checkpoint(weights_path, dtype=dtype, device=device)
     eval_fn, theta0 = make_rho_eval_fn(rho, X, dtype=dtype, device=device)
     n_out = eval_fn(theta0).size
@@ -314,7 +179,7 @@ def cusp_rho(weights_path, dataset_path=None, X=None, seed=0, sigma=1.0, n_dirs=
 
     coords, proj0 = curves_along_directions(eval_fn, theta0, dirs, P, ts)
     fig = plot_curves(ts, coords, proj0,
-                      title=f"rho(theta + t d, X) projected   seed={seed}  sigma={sigma}")
+                      title=rf"{run_folder},$\quad t\mapsto \rho_{{\theta^f + t d}}, X)$ projected   seed={seed}  sigma={sigma}")
     if save:
         fig.savefig(save, dpi=150)
         print(f"Saved to {save}")
@@ -328,8 +193,8 @@ def cusp_rho(weights_path, dataset_path=None, X=None, seed=0, sigma=1.0, n_dirs=
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description="Jacobian rank and cusp-style curves of theta -> rho_theta(X).")
-    p.add_argument("weights_path", help="full path to model_weights.pt")
-    p.add_argument("dataset_path")
+    p.add_argument("--weights_path",default='reg_experiments_cusp/run_47.77_h10_1126_0/model_weights.pt', help="full path to model_weights.pt")
+    p.add_argument("--dataset_path",default=DEFAULT_DATASET_PATH)
     p.add_argument("--mode", choices=["rank", "cusp", "both"], default="both")
     p.add_argument("--dtype", choices=["float32", "float64"], default="float64")
     p.add_argument("--device", default="cpu")

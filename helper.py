@@ -4,7 +4,7 @@ put them here to not clog the train file.
 '''
 import json
 import copy
-#from pathlib import Path
+from pathlib import Path
 #import glob
 from typing import Callable, Optional, Tuple
 #from datetime import datetime
@@ -619,6 +619,7 @@ def build_rho_from_checkpoint(weights_path, seq_len=8,embed_dim=16, dtype=torch.
     The module is then converted with .to(dtype): copying float64 values into the float32
     parameters of a freshly built module (as _build_target_rho does) would leave it in float32.
     """
+    weights_path=Path(weights_path)
     RHO_PREFIX='rho'
     state_dict = torch.load(weights_path, map_location="cpu", weights_only=True)
     rho_sd = {k[len(RHO_PREFIX)+1:]: v for k, v in state_dict.items() if k.startswith(RHO_PREFIX)} #+1 because of the .
@@ -707,7 +708,6 @@ def rho_jacobian_rank(weights_path, dataset_path=None, X=None, seq_len=8,embed_d
     if max_points is not None and max_points < len(X):
         idx = torch.as_tensor(np.linspace(0, len(X) - 1, max_points).astype(int))
         X = X[idx]
-
     rho = build_rho_from_checkpoint(weights_path,seq_len=seq_len,embed_dim=embed_dim, dtype=dtype, device=device)
     blocks, shapes = rho_jacobian(rho, X, dtype=dtype, device=device, chunk_size=chunk_size)
     names = list(blocks)
