@@ -238,12 +238,14 @@ def plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH, out_dir=None,
         y_true = target_fn(x_plot.cpu()).cpu().squeeze(-1).numpy()
         y_pred = model(x_plot).cpu().squeeze(-1).numpy()
         pattern = model.activation_pattern(x_plot).cpu()
+        train_set_pattern=model.activation_pattern(X_train.to(device=device,dtype=DTYPE)).cpu()
  
     x_np = x_plot.cpu().squeeze(-1).numpy()
  
     # Assign an integer id to each distinct activation pattern, in order
     # of first appearance.
     pattern_tuples = [tuple(r.tolist()) for r in pattern]
+    unique_train_pattern=len(set(tuple(row.tolist()) for row in train_set_pattern))
     unique_patterns, pattern_ids = [], []
     for pt in pattern_tuples:
         if pt not in unique_patterns:
@@ -285,7 +287,9 @@ def plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH, out_dir=None,
         ax.plot(x_np[s:e], y_pred[s:e], color=color,
                 linewidth=2.2, zorder=3)
     multicolor_handle=MulticolorLine(segment_color)
-    legend_title = f"#  patterns perceived by the plotting set :  {n_patterns}"
+    legend_title = (
+    f"{'# patterns perceived by the plotting set'} : {n_patterns}\n"
+    f"{' '*37} by training the set : {unique_train_pattern}")
     if jac_rank is not None:
         legend_title += rf" | $\mathrm{{rank}}(\mathbf{{D}}f(\theta,X))$: {jac_rank}"
     handles = [Line2D([], [], color="lightgray", linewidth=6,label="target function"),multicolor_handle,]
