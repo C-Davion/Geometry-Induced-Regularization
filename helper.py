@@ -411,7 +411,7 @@ def compute_lower(model,nf, X_train,mode, device='cpu', w2_tol=0.0,):
     if mode =="num_distinct_pat" or mode=="num_distinct_pat_rest":
         return W2.shape[0]*np.ceil(np.log2(Card_A))
     if mode=="rho":
-        return min(X_train.shape[0],nf)
+        return 0
     raise ValueError(f"Unknow mode {mode}")
 
 
@@ -432,7 +432,7 @@ def compute_upper(output_dim, seq_len, embed_dim, pattern_count,pattern_rank, nf
     if mode=="num_distinct_pat_rest":
         return output_dim * (seq_len * embed_dim + 1) * pattern_count 
     if mode=="rho":
-        return 0
+        return min(nf,X_train.shape[0])
     raise ValueError(f"Unknow mode {mode}")
 # ── Use to plot the singualr values of the jacobian and partial jacobian in log_scale ────────────────────────────
 

@@ -34,13 +34,13 @@ def compute_normalized_quantity(base_dir, run_folder, X_train,num_distinct_pat,p
     output_dim = config["output_dim"]
     seq_length = config["seq_len"]
     embed_dim = config["embed_dim"]
+    rho_formula = config['rho_formula']
 
     # Build network and count parameters involving rho
     net = build_network(
-        run_path / "model_weights.pt",device='cpu')
+        run_path / "model_weights.pt",rho_type=rho_formula, device='cpu')
 
     nf = sum( p.numel() for name, p in net.named_parameters() if "rho" in name)
-    # Retrieve the quantity from the CSV
     
 
     # Compute upper and lower bounds
