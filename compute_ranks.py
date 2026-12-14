@@ -321,7 +321,10 @@ def add_jacobian_ranks(df, folder_col="run_folder", base_dir_col='base_dir', wei
             pattern_rank,n_distinct=pattern_stats(net,X_train)
             if not diagnostic:
                 res=jacobian(net,X_train,rank_method=rank_method,device=device,return_jacobian=False,eval_mode=True,common_tol=True)["ranks"]
-                rank_rho=rho_jacobian_rank(row[weights_col],X=X_train,seq_len=config.get('seq_len' ,8),embed_dim=config.get('embed_dim',16),max_points=1,dtype=dtype,verbose=rankrho_verbose)['rank']
+                try:
+                    rank_rho=rho_jacobian_rank(row[weights_col],X=X_train,seq_len=config.get('seq_len' ,8),embed_dim=config.get('embed_dim',16),max_points=1,dtype=dtype,verbose=rankrho_verbose)['rank']
+                except RuntimeError:
+                    rank_rho=-1 #no rho parameters to compute the jacobian to, to set it to -1
                 res.update(rank_rho=rank_rho,num_distinct_pat=n_distinct,pattern_rank=pattern_rank,n_train=int(X_train.shape[0]), rank_error=None)
                 print('is computing initial', compute_initial,res)
             else: #for diagnostic the thresolds, so we also output the jacobian
