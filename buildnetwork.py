@@ -289,7 +289,7 @@ def plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH, out_dir=None,
     multicolor_handle=MulticolorLine(segment_color)
     legend_title = (
     f"{'# patterns perceived by the plotting set'} : {n_patterns}\n"
-    f"{' '*37} by training the set : {unique_train_pattern}")
+    f"{' '*33} by training the set : {unique_train_pattern}")
     if jac_rank is not None:
         legend_title += rf" | $\mathrm{{rank}}(\mathbf{{D}}f(\theta,X))$: {jac_rank}"
     handles = [Line2D([], [], color="lightgray", linewidth=6,label="target function"),multicolor_handle,]
@@ -302,7 +302,7 @@ def plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH, out_dir=None,
         handler_map={MulticolorLine: MulticolorLineHandler()},
         title=legend_title,
         fontsize=8,
-        loc="best"
+        loc="lower center"
     )
     ax.set_xlabel("x")
     ax.set_ylabel(r"$f({{\theta}},x)$")
