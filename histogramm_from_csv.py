@@ -354,7 +354,7 @@ def parse_args():
 
 def main():
     args = parse_args()
-    rank_method=(args.input.split[0]('__')[-1]).split('.')[0] if args.rank_method is None else args.rank_method
+    rank_method=(args.input[0].split('__')[-1]).split('.')[0] if args.rank_method is None else args.rank_method
     filters = []
     for f in args.filters:
         random_sampling, n1, init_scheme, init_scale = f.split(",")
@@ -401,4 +401,4 @@ def main2():
     )
 
 if __name__ == "__main__":
-    main2()
+    main()
