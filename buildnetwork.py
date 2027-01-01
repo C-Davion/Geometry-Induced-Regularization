@@ -201,6 +201,10 @@ def reconstruct_target_fn_attention(config, dtype=DTYPE):
 # ============================================================
 # Plot: true function (band) + training data + network output (by pattern)
 # ============================================================
+def mse_loss(pred, target):
+    """Mean squared error over all entries (torch.nn.MSELoss with the default 'mean' reduction)."""
+    return ((pred - target) ** 2).mean()
+
 
 def plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH, out_dir=None,
              n_plot_points=400, band_width_frac=0.01, device=DEVICE,
@@ -237,11 +241,12 @@ def plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH, out_dir=None,
     with torch.no_grad():
         y_true = target_fn(x_plot.cpu()).cpu().squeeze(-1).numpy()
         y_pred = model(x_plot).cpu().squeeze(-1).numpy()
+        loss=float(mse_loss(model(X_train.to(device)).cpu(),Y_train.cpu()))
         pattern = model.activation_pattern(x_plot).cpu()
         train_set_pattern=model.activation_pattern(X_train.to(device=device,dtype=DTYPE)).cpu()
  
     x_np = x_plot.cpu().squeeze(-1).numpy()
- 
+  
     # Assign an integer id to each distinct activation pattern, in order
     # of first appearance.
     pattern_tuples = [tuple(r.tolist()) for r in pattern]
@@ -289,7 +294,8 @@ def plot_run(run_dir,dataset_path=DEFAULT_DATASET_PATH, out_dir=None,
     multicolor_handle=MulticolorLine(segment_color)
     legend_title = (
     f"{'# patterns perceived by the plotting set'} : {n_patterns}\n"
-    f"{' '*33} by training the set : {unique_train_pattern}")
+    f"{' '*33} by training the set : {unique_train_pattern}\n" 
+    f"{' '* 17}MSE loss={loss:.6f}")
     if jac_rank is not None:
         legend_title += rf" | $\mathrm{{rank}}(\mathbf{{D}}f(\theta,X))$: {jac_rank}"
     handles = [Line2D([], [], color="lightgray", linewidth=6,label="target function"),multicolor_handle,]

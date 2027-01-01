@@ -26,11 +26,13 @@ from helper import load_dataset
 import argparse
 from pathlib import Path
 from typing import Callable, Dict
+import os
 
 import numpy as np
 import pandas as pd
 
 import matplotlib.pyplot as plt
+from sklearn.cluster import KMeans
 
 RHO_FORMULA_TEMP="x->z=[x,x,x,x,...]>H_i=z_iE_i+b_i->single head self Attention"
 
@@ -73,9 +75,8 @@ def _train_data(dataset_path, cache):
 
 def build_net(row):
     "Rebuild the network from the row and get the config"
-    #when new csv is generate: will have a column name rho formula 
-    #net=build_network(row['weight_path'],row["rho_formula"],row["input_dim"],device='cpu')
-    net=build_network(row['weight_path'],rho_type=RHO_FORMULA_TEMP,input_dim=1,device='cpu')
+    config=load_run_config(Path(row['base_dir'])/ row['run'])
+    net=build_network(row['weight_path'],rho_type=config.get("rho_formula"),input_dim=config.get("input_dim"),device='cpu')
     return net
 
 
@@ -127,41 +128,132 @@ def compute_losses(df, dataset_path=None, dataset_col=None, dataset_dir=None, lo
     return out
 
 # ============================================================
-# 3. Clustering hook (no algorithm yet)
+# 3. Clustering
 # ============================================================
 
-Clusterer = Callable[[np.ndarray], np.ndarray]          # (n, d) float features -> (n,) integer labels
-CLUSTERERS: Dict[str, Clusterer] = {}
+def cluster_losses_kmeans(loss_values, n_clusters, random_state=0):
+    """K-Means on one-dimensional losses; labels are ordered by increasing centre."""
+    values = np.asarray(loss_values, dtype=float).reshape(-1, 1)
+    distinct = np.unique(values).size
+    if not 1 <= n_clusters <= min(len(values), distinct):
+        raise ValueError(f"n_clusters must be between 1 and {min(len(values), distinct)}.")
+
+    model = KMeans(n_clusters=n_clusters, random_state=random_state, n_init=10)
+    raw_labels = model.fit_predict(values)
+    order = np.argsort(model.cluster_centers_.ravel())
+    remap = np.empty(n_clusters, dtype=int)
+    remap[order] = np.arange(n_clusters)
+    return remap[raw_labels]
 
 
-def register_clusterer(name):
-    """Decorator: make a clustering function available by name in apply_clustering."""
-    def decorator(fn):
-        CLUSTERERS[name] = fn
-        return fn
-    return decorator
+def _group_description(group_cols, key):
+    if not group_cols:
+        return "all runs"
+    if not isinstance(key, tuple):
+        key = (key,)
+    return ", ".join(f"{col}={value}" for col, value in zip(group_cols, key))
 
 
-def apply_clustering(df, clusterer, feature_cols=("loss",), label_col="cluster"):
-    """
-    Add a label column to a copy of df, using `clusterer` (a function, or the name of a registered one) on the
-    features df[feature_cols] (shape (n, d)). Rows with a non-finite feature are not clustered: label -1.
-    """
-    if isinstance(clusterer, str):
-        if clusterer not in CLUSTERERS:
-            raise KeyError(f"No clustering algorithm named {clusterer!r} is registered "
-                           f"(registered: {sorted(CLUSTERERS)}).")
-        clusterer = CLUSTERERS[clusterer]
-
-    feats = df[list(feature_cols)].to_numpy(dtype=float)
-    ok = np.isfinite(feats).all(axis=1)
-    labels = np.full(len(df), -1, dtype=int)
-    if ok.any():
-        labels[ok] = np.asarray(clusterer(feats[ok])).astype(int)
-
+def apply_clustering_by_group(df, group_cols=(), loss_col="loss",
+                              label_col="cluster", random_state=0):
+    """Prompt for a K-Means cluster count separately for every group."""
     out = df.copy()
-    out[label_col] = labels
+    out[label_col] = -1
+    group_cols = list(group_cols)
+    grouped = out.groupby(group_cols, dropna=False, sort=True) if group_cols else [((), out)]
+
+    for key, group in grouped:
+        finite = np.isfinite(pd.to_numeric(group[loss_col], errors="coerce"))
+        valid_index = group.index[finite]
+        if len(valid_index) == 0:
+            print(f"No finite losses for group {_group_description(group_cols, key)}; skipped.")
+            continue
+
+        losses = out.loc[valid_index, loss_col].to_numpy(dtype=float)
+        max_clusters = min(len(losses), np.unique(losses).size)
+        description = _group_description(group_cols, key)
+
+        while True:
+            answer = input(
+                f"Number of clusters expected for group {description} (1-{max_clusters}): "
+            ).strip()
+            try:
+                n_clusters = int(answer)
+            except ValueError:
+                print("Please enter an integer.")
+                continue
+            if 1 <= n_clusters <= max_clusters:
+                break
+            print(f"Please enter a number between 1 and {max_clusters}.")
+
+        out.loc[valid_index, label_col] = cluster_losses_kmeans(
+            losses, n_clusters, random_state=random_state
+        )
+
     return out
+
+
+def print_cluster_summary(df, group_cols, y_col, label_col="cluster"):
+    """Print min/max y_col and the base_dir/run folder for every cluster."""
+    group_cols = list(group_cols)
+    valid = df[df[label_col] >= 0]
+    if valid.empty:
+        print("No runs were assigned to a cluster.")
+        return
+
+    grouping = group_cols + [label_col]
+    grouped = valid.groupby(grouping, dropna=False, sort=True)
+    print(f"\nCluster summary ({y_col}):")
+    for key, sub in grouped:
+        values = key if isinstance(key, tuple) else (key,)
+        description = _group_description(group_cols, values[:-1])
+        cluster_id = values[-1]
+        y_values = pd.to_numeric(sub[y_col], errors="coerce").dropna()
+        if y_values.empty:
+            bounds = "min=NaN, max=NaN"
+        else:
+            bounds = f"min={y_values.min():.6g}, max={y_values.max():.6g}"
+        print(f"  Group {description} | cluster {cluster_id} (n={len(sub)}): {bounds}")
+
+        if not y_values.empty:
+            # Run with minimum y_col
+            idx_min = y_values.idxmin()
+
+            # Run with maximum y_col
+            idx_max = y_values.idxmax()
+
+            for name, idx in [("MIN", idx_min), ("MAX", idx_max)]:
+                row = sub.loc[idx]
+                print(
+                    f"    {name} y_col={row[y_col]:.6g}: "
+                    f"{Path(str(row['base_dir'])) / str(row['run'])}"
+                )
+
+
+def _normalise_run_path(base_dir, run):
+    return os.path.normcase(os.path.normpath(os.path.join(str(base_dir), str(run))))
+
+
+def _read_highlight_runs(filename):
+    """Read 'base_dir | run' entries; blank lines and # comments are ignored."""
+    highlighted = set()
+    if filename is None:
+        return highlighted
+
+    with open(filename, "r", encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("|", 1)
+            if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+                raise ValueError(
+                    f"Invalid highlight-file line {line_number}: {line!r}; "
+                    "expected 'base_dir | run'."
+                )
+            highlighted.add(_normalise_run_path(parts[0].strip(), parts[1].strip()))
+    return highlighted
+
 
 # ============================================================
 # 4. Plot
@@ -175,94 +267,139 @@ def _group_colors(n):
     return [plt.get_cmap("hsv")(i / n) for i in range(n)]
 
 
-def scatter_losses(df, group_cols=(), loss_col="loss", sort=False, log=True, ax=None, title=None):
-    """
-    Scatter of the losses (rows without a loss are dropped): x = position of the run (CSV order, or rank
-    by increasing loss with sort=True), y = loss (log scale if log=True and all losses are > 0).
 
-    One colour per distinct combination of values of group_cols; the legend lists "column=value" pairs and the
-    number of runs of each group, its title lists the columns. Without group_cols, a single group.
-
-    Returns (fig, ax).
-    """
+def scatter_losses(df, group_cols=(), loss_col="loss", y_col="rank_full",
+                   rank_method="float64", log=True, ax=None, title=None,
+                   highlight_file=None):
+    """Scatter losses by group; highlighted runs are crosses in their group's colour."""
+    suffix = "" if rank_method == "float64" else f"_{rank_method}"
+    y_col = y_col + suffix
     group_cols = list(group_cols)
-    data = df.dropna(subset=[loss_col])
-    if sort:
-        data = data.sort_values(loss_col)
-    data = data.reset_index(drop=True)                               # data.index = x position
+    data = df.dropna(subset=[loss_col, y_col]).copy().reset_index(drop=True)
     if data.empty:
-        raise ValueError("No finite loss to plot.")
+        raise ValueError("No valid data to plot.")
+
+    highlighted = _read_highlight_runs(highlight_file)
+    data["_highlight"] = [
+        _normalise_run_path(row["base_dir"], row["run"]) in highlighted
+        for _, row in data.iterrows()
+    ]
 
     if group_cols:
-        groups = [(key if isinstance(key, tuple) else (key,), sub)
-                  for key, sub in data.groupby(group_cols, dropna=False, sort=True)]
+        groups = [
+            (key if isinstance(key, tuple) else (key,), sub)
+            for key, sub in data.groupby(group_cols, dropna=False, sort=True)
+        ]
     else:
         groups = [((), data)]
-    colors = _group_colors(len(groups))
 
+    colors = _group_colors(len(groups))
     if ax is None:
         fig, ax = plt.subplots(figsize=(10, 5.5))
     else:
         fig = ax.figure
 
     for (key, sub), color in zip(groups, colors):
-        label = ", ".join(f"{c}={v}" for c, v in zip(group_cols, key)) if group_cols else "all runs"
-        ax.scatter(sub.index, sub[loss_col], s=20, color=color, alpha=0.85, label=f"{label}  (n={len(sub)})")
+        label = (
+            ", ".join(f"{col}={value}" for col, value in zip(group_cols, key))
+            if group_cols else "all runs"
+        )
+        ordinary = sub[~sub["_highlight"]]
+        crosses = sub[sub["_highlight"]]
+        group_label = f"{label} (n={len(sub)})"
+
+        if not ordinary.empty:
+            ax.scatter(ordinary[loss_col], ordinary[y_col], s=20, color=color,
+                       alpha=0.85, label=group_label)
+        if not crosses.empty:
+            marker_list = ["x", "+", "*", "D", "s", "^", "v","P", "X", "p", "h", "8"]
+            marker_idx = 0
+
+            for cluster_id in sorted(crosses["cluster"].unique()):
+                cluster_crosses = crosses[crosses["cluster"] == cluster_id]
+
+                for _, row in cluster_crosses.iterrows():
+                    if marker_idx >= len(marker_list):
+                        raise ValueError("Not enough markers for highlighted runs.")
+
+                    marker = marker_list[marker_idx]
+                    marker_idx += 1
+
+                    ax.scatter(row[loss_col],row[y_col],s=65,marker=marker,linewidths=2,color=color,alpha=1,zorder=4,label="_nolegend_")
+
 
     if log:
         if (data[loss_col] > 0).all():
-            ax.set_yscale("log")
+            ax.set_xscale("log")
         else:
-            print("Warning: some losses are <= 0, keeping a linear y axis.")
-    ax.set_xlabel("rank by increasing loss" if sort else "run (order of the CSV rows)")
-    ax.set_ylabel("MSE loss on the training set")
-    ax.set_title(title or f"Loss of {len(data)} runs")
-    ax.legend(title=("group by: " + ", ".join(group_cols)) if group_cols else None, fontsize=8)
+            print("Warning: some losses are <= 0, keeping a linear x axis.")
+
+    title_labels = {
+        "rank_full" + suffix: r"$\mathrm{rank}(\mathbf{D}f(\theta,X))$",
+        "pattern_rank" + suffix: r"$\mathrm{rank}(D)$",
+        "num_distinct_pat" + suffix: r"$|\mathcal{A}(\theta,X)|$",
+        "rank_rho" + suffix: r"$\mathrm{rank}(J_{\theta^f})$",
+        "rank_rest" + suffix: r"$\mathrm{rank}(J_{rest})$",
+    }
+    ylabel = title_labels.get(y_col, y_col)
+    ax.set_xlabel(loss_col)
+    ax.set_ylabel(ylabel)
+    ax.set_title(f"{ylabel} vs {loss_col} ({len(data)} runs)"+f" ({title}) " )
+    ax.legend(title=("group by: " + ", ".join(group_cols)) if group_cols else None,
+              fontsize=8)
     fig.tight_layout()
     return fig, ax
+
 
 # ============================================================
 # Command line
 # ============================================================
 
 def parse_args(argv=None):
-    p = argparse.ArgumentParser(description="Training loss of many runs, scatter coloured by group.")
+    p = argparse.ArgumentParser(description="Training loss of many runs, scatter coloured by group. Assure that all csv are generated with the same rank_method")
     p.add_argument("csv", nargs="+", help="one or more CSVs with the columns base_dir and run")
     p.add_argument("--dataset-path", default=DEFAULT_DATASET_PATH, help="dataset used for every run (load_dataset(path))")
-    p.add_argument("--dataset-col", default=None, help="CSV column holding the dataset path of each run (instead of --dataset-path)")
-    p.add_argument("--dataset-dir", default=None, help="prefix for the values of --dataset-col")
+    p.add_argument("--rank_method",default=None,help="rank method used to compute the files, if none infered from the first one file. ")
     p.add_argument("--group-by", nargs="*", default=[], help="CSV columns defining the groups (one colour each)")
-    p.add_argument("--sort", action="store_true", help="x axis = rank by increasing loss")
-    p.add_argument("--linear", action="store_true", help="linear y axis (default: log)")
+    p.add_argument("--y-col",default="rank_full",help="CSV columns to put on the why axis")
+    p.add_argument("--linear", action="store_true", help="linear x axis (default: log)")
+    p.add_argument("--title",default=None,help="title of the plot")
     p.add_argument("--output", default=None, help="save the figure to this path")
     p.add_argument("--save-csv", default=None, help="save the concatenated DataFrame with the loss column")
+    p.add_argument("--highlight-file", default=None, help="text file with one highlighted run per line: base_dir | run")
     p.add_argument("--no-show", action="store_true")
     return p.parse_args(argv)
 
 
 def main(argv=None):
     args = parse_args(argv)
-    if args.dataset_path is None and args.dataset_col is None:
-        raise SystemExit("Pass --dataset-path or --dataset-col.")
 
     df = load_runs(args.csv)
-    required = {"base_dir", "run"} | set(args.group_by) | ({args.dataset_col} if args.dataset_col else set())
+    rank_method = (args.csv[0].split("__")[-1]).split(".")[0] if args.rank_method is None else args.rank_method
+    y_col = args.y_col + ("" if rank_method == "float64" else f"_{rank_method}")
+    required = {"base_dir", "run", y_col} | set(args.group_by)
     missing = required - set(df.columns)
     if missing:
         raise ValueError(f"Missing columns: {sorted(missing)}; available: {list(df.columns)}")
     print(f"{len(df)} runs from {len(args.csv)} CSV file(s).")
 
-    df = compute_losses(df, dataset_path=args.dataset_path, dataset_col=args.dataset_col,
-                        dataset_dir=args.dataset_dir)
+    df = compute_losses(df, dataset_path=args.dataset_path)
     ok = df["loss"].notna()
     print(f"{int(ok.sum())}/{len(df)} losses computed;  "
           f"min {df['loss'].min():.4g}, median {df['loss'].median():.4g}, max {df['loss'].max():.4g}")
+
+    df = apply_clustering_by_group(df, group_cols=args.group_by, loss_col="loss")
+    print_cluster_summary(df, args.group_by, y_col)
 
     if args.save_csv:
         df.to_csv(args.save_csv, index=False)
         print(f"Saved the DataFrame to {args.save_csv}")
 
-    fig, _ = scatter_losses(df, group_cols=args.group_by, sort=args.sort, log=not args.linear)
+    fig, _ = scatter_losses(
+        df, group_cols=args.group_by, y_col=args.y_col,
+        rank_method=rank_method, log=not args.linear, title=args.title,
+        highlight_file=args.highlight_file
+    )
     if args.output:
         fig.savefig(args.output, dpi=150)
         print(f"Saved the figure to {args.output}")
